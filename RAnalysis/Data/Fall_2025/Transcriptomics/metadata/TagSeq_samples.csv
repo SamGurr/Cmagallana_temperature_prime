@@ -1,0 +1,60 @@
+Seq_ID,Seq_ID2,Tube.ID,Purpose,Fixative,Tank_number,Prime_treatment,Timepoint,Sequenced
+S1,S43,71,RNA,500 ul DNA/RNA shield,25,24_hours,post-prime,Y
+S2,S44,74,RNA,250ul DNA/RNA shield,27,72_hours,post-prime,Y
+S3,S45,76,RNA,250ul DNA/RNA shield,1,72_hours,post-prime,Y
+S4,S46,78,RNA,250ul DNA/RNA shield,30,24_hours,post-prime,Y
+NA,NA,79,RNA,250ul DNA/RNA shield,24,72_hours,post-prime,N
+S5,S47,82,RNA,250ul DNA/RNA shield,31,72_hours,post-prime,Y
+S6,S48,85,RNA,250ul DNA/RNA shield,19,24_hours,post-prime,Y
+S7,S49,86,RNA,250ul DNA/RNA shield,18,72_hours,post-prime,Y
+S8,S50,88,RNA,250ul DNA/RNA shield,35,72_hours,post-prime,Y
+S9,S51,90,RNA,250ul DNA/RNA shield,5,72_hours,post-prime,Y
+S10,S52,92,RNA,250ul DNA/RNA shield,14,72_hours,post-prime,Y
+S11,S53,94,RNA,250ul DNA/RNA shield,11,72_hours,post-prime,Y
+NA,NA,96,RNA,250ul DNA/RNA shield,15,24_hours,post-prime,N
+NA,NA,98,RNA,250ul DNA/RNA shield,2,24_hours,post-prime,N
+S12,S54,100,RNA,250ul DNA/RNA shield,33,24_hours,post-prime,Y
+S13,S55,102,RNA,250ul DNA/RNA shield,3,24_hours,post-prime,Y
+S14,S56,104,RNA,250ul DNA/RNA shield,7,24_hours,post-prime,Y
+S15,S57,106,RNA,250ul DNA/RNA shield,13,24_hours,post-prime,Y
+NA,NA,124,RNA,250ul DNA/RNA shield,9,0_hours,post-prime,N
+NA,NA,128,RNA,250ul DNA/RNA shield,10,0_hours,post-prime,N
+S16,S58,130,RNA,250ul DNA/RNA shield,6,0_hours,post-prime,Y
+S17,S59,132,RNA,250ul DNA/RNA shield,23,0_hours,post-prime,Y
+S18,S60,134,RNA,250ul DNA/RNA shield,36,0_hours,post-prime,Y
+S19,S61,136,RNA,250ul DNA/RNA shield,28,0_hours,post-prime,Y
+S20,S62,138,RNA,250ul DNA/RNA shield,32,0_hours,post-prime,Y
+S21,S63,140,RNA,250ul DNA/RNA shield,20,0_hours,post-prime,Y
+S22,S64,142,RNA,250ul DNA/RNA shield,22,0_hours,post-prime,Y
+S23,S65,195,RNA,250ul DNA/RNA shield,1,72_hours,"1 week recovery, post challenge",Y
+S24,S66,196,RNA,250ul DNA/RNA shield,1,72_hours,"1 week recovery, post challenge",Y
+S25,S67,201,RNA,250ul DNA/RNA shield,32,0_hours,"1 week recovery, post challenge",Y
+S26,S68,202,RNA,250ul DNA/RNA shield,32,0_hours,"1 week recovery, post challenge",Y
+S27,S69,203,RNA,250ul DNA/RNA shield,15,24_hours,"1 week recovery, post challenge",Y
+S28,S70,204,RNA,250ul DNA/RNA shield,15,24_hours,"1 week recovery, post challenge",Y
+S29,S71,209,RNA,250ul DNA/RNA shield,33,24_hours,"1 week recovery, post challenge",Y
+S30,S72,210,RNA,250ul DNA/RNA shield,33,24_hours,"1 week recovery, post challenge",Y
+S31,S73,215,RNA,250ul DNA/RNA shield,14,72_hours,"1 week recovery, post challenge",Y
+S32,S74,216,RNA,250ul DNA/RNA shield,14,72_hours,"1 week recovery, post challenge",Y
+S33,S75,219,RNA,250ul DNA/RNA shield,36,0_hours,"1 week recovery, post challenge",Y
+S34,S76,220,RNA,250ul DNA/RNA shield,36,0_hours,"1 week recovery, post challenge",Y
+S35,S77,223,RNA,250ul DNA/RNA shield,3,24_hours,"1 week recovery, post challenge",Y
+S36,S78,224,RNA,250ul DNA/RNA shield,3,24_hours,"1 week recovery, post challenge",Y
+S37,S79,227,RNA,250ul DNA/RNA shield,28,0_hours,"1 week recovery, post challenge",Y
+S38,S80,228,RNA,250ul DNA/RNA shield,28,0_hours,"1 week recovery, post challenge",Y
+S39,S81,235,RNA,700ul DNA/RNA shield,23,0_hours,"3 weeks recovery, post challenge",Y
+S40,S82,236,RNA,700ul DNA/RNA shield,23,0_hours,"3 weeks recovery, post challenge",Y
+S41,S83,239,RNA,350ul DNA/RNA shield,5,72_hours,"3 weeks recovery, post challenge",Y
+S42,S84,240,RNA,350ul DNA/RNA shield,5,72_hours,"3 weeks recovery, post challenge",Y
+S43,S85,247,RNA,350ul DNA/RNA shield,7,24_hours,"3 weeks recovery, post challenge",Y
+S44,S86,248,RNA,350ul DNA/RNA shield,7,24_hours,"3 weeks recovery, post challenge",Y
+S45,S87,251,RNA,350ul DNA/RNA shield,10,0_hours,"3 weeks recovery, post challenge",Y
+S46,S88,252,RNA,350ul DNA/RNA shield,10,0_hours,"3 weeks recovery, post challenge",Y
+S47,S89,255,RNA,350ul DNA/RNA shield,2,24_hours,"3 weeks recovery, post challenge",Y
+S48,S90,256,RNA,350ul DNA/RNA shield,2,24_hours,"3 weeks recovery, post challenge",Y
+S49,S91,263,RNA,700ul DNA/RNA shield,13,24_hours,"3 weeks recovery, post challenge",Y
+S50,S92,264,RNA,350ul DNA/RNA shield,13,24_hours,"3 weeks recovery, post challenge",Y
+S51,S93,267,RNA,350ul DNA/RNA shield,11,72_hours,"3 weeks recovery, post challenge",Y
+S52,S94,268,RNA,350ul DNA/RNA shield,11,72_hours,"3 weeks recovery, post challenge",Y
+S53,S95,271,RNA,350ul DNA/RNA shield,22,0_hours,"3 weeks recovery, post challenge",Y
+S54,S96,272,RNA,350ul DNA/RNA shield,22,0_hours,"3 weeks recovery, post challenge",Y

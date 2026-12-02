@@ -1,0 +1,1340 @@
+---
+title: "WGCNA"
+author: "Samuel Gurr"
+date: "2024-02-22"
+output: html_document
+---
+
+## NOTE - NEW ANALYSIS WITH NEW GENOME MAPPING - completed to the load checkpoint chunk on 11/1/2024
+### Set working dir
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, 
+                      warning = FALSE, 
+                      message = FALSE, 
+                      cache = TRUE)
+
+knitr::opts_knit$set(root.dir = "C:/Users/gurrs/Documents/6_Github_repositories/SamGurr/Cgigas_temperature_prime") # sets the
+# knitr::opts_knit$set(root.dir = "C:/Users/samuel.gurr/Documents/Github_repositories/Airradians_CellularMolecular_OA/RAnalysis")
+
+```
+
+
+### Load packages
+```{r, load packages}
+
+library(WGCNA) # note: this was previously installed with the command `BiocManager::install("WGCNA")`
+library(dplyr)
+library(zoo)
+library(DESeq2)
+library(remotes)
+# for heatmap 
+# library(devtools)
+# install_github("jokergoo/ComplexHeatmap") first run these - commented out to avoid running a second time...
+library(ComplexHeatmap)
+library(circlize)
+library(reshape2)
+library(ggplot2)
+library(hrbrthemes)
+```
+
+### Sample metadata - Experimental treatments/groups
+```{r experiment_data, include = TRUE}
+### experiment metadata [from Count_Matrix_Stats.Filter.R]  - convert characaters to factors for DESeq2
+exp_metadata <- read.csv(file="RAnalysis/Data/Fall_2025/Transcriptomics/metadata/TagSeq_samples.csv", sep=',', header=TRUE) %>% na.omit() %>% 
+                    dplyr::mutate(All_Treatment = paste0(Timepoint, "_", Prime_treatment))
+
+```
+
+### Gene count data 
+
+* below are the raw and filtered read matrices
+
+* 35 samples as the following 
+
+  - Low pCO2 history (N =15), under low, moderate, and high pCO2 exposure (N = 5 ea)
+  
+  - Moderate pCO2 history (N = 5), only under *matched* moderate pCO2 exposure
+    
+  - High pCO2 history (N =15), under low, moderate, and high pCO2 exposure (N = 5 ea)
+
+* two questions to take with WGCNA 
+
+  - (1) Response to the challenge, pin low v high history under all challenges (N = 30) 
+  
+  - (2) Cohort differences under their *matched* exposure (N = 15)
+
+### Read in the raw and filtered data
+
+- 'Raw' - unfiltered read count matrix, formatted as a dataframe
+
+  * raw_counts = raw unfiltered (N = 35 samples)
+  
+- 'filtered' - using edgeR and CPM thresholds to target mean 1000 reads per gene
+
+  * filtered_counts_all = N = 35; 5 cpm used to acquire mean 1000 reads per gene in 50% samples
+  
+  * filtered_counts_challenge = N = 30; 5 cpm used to acquire mean 1000 reads per gene in 50% samples
+  
+  * filtered_counts_cohort = N = 15; 9 cpm used to acquire mean 1000 reads per gene in 33.33% samples
+```{r call the count matrices, include = TRUE}
+# non-filtered read matrix
+all_raw_counts     <-
+                  read.csv(file="RAnalysis/Output/Fall_2025/Transcriptomics/Raw_count_matrix/raw_count_matrix_WITH_ANNOTATION.csv", 
+                                                               sep=',', 
+                                                               header=TRUE) %>%
+                      select(1:55) |> 
+                      tibble::column_to_rownames(var = "Mgigas_TranscriptID") %>% 
+                      as.matrix()  
+ncol(all_raw_counts) # 35 - good! 
+nrow(all_raw_counts) # 60385 - all genes
+
+# filtered read matrix ppWK1
+ppWK1_filtered_counts <-
+                  read.csv(file="RAnalysis/Output/Fall_2025/Transcriptomics/Filtered_count_matrix/filtered_count_matrix_ppWK1.csv", 
+                                                               sep=',', 
+                                                               header=TRUE) %>% 
+                      dplyr::rename(Mgigas_TranscriptID = X) %>% 
+                      tibble::column_to_rownames(var = "Mgigas_TranscriptID") %>%
+                      as.matrix()  
+ncol(ppWK1_filtered_counts) # 38, good! 
+nrow(ppWK1_filtered_counts) # 14046 
+
+
+
+# filtered read matrix ppWK3
+ppWK3_filtered_counts <-
+                  read.csv(file="RAnalysis/Output/Fall_2025/Transcriptomics/Filtered_count_matrix/filtered_count_matrix_ppWK3.csv", 
+                                                               sep=',', 
+                                                               header=TRUE) %>% 
+                      dplyr::rename(Mgigas_TranscriptID = X) %>% 
+                      tibble::column_to_rownames(var = "Mgigas_TranscriptID") %>%
+                      as.matrix()  
+ncol(ppWK3_filtered_counts) # 38, good! 
+nrow(ppWK3_filtered_counts) # 14432 
+
+```
+
+### (1) all data raw - 
+* ncol() == 54!
+* here we simply call the filtered data '1' for challenge
+```{r edit data for #1}
+exp_metadata$Seq_ID2 == colnames(all_raw_counts) # must be TRUE!
+```
+
+### (2) ppWK1 
+* ncol() == 38
+* here we simply call the raw count mx for ppWK1
+```{r edit data for ppWK1}
+exp_metadata_ppWK1    <- exp_metadata %>% dplyr::filter(!Timepoint %in% '3 weeks recovery, post challenge')
+exp_metadata_ppWK1$Seq_ID2 == colnames(ppWK1_filtered_counts) # must be TRUE!
+```
+
+### (3) ppWK3
+* ncol() == 38
+* here we simply call the raw count mx for ppWK1
+```{r edit data for ppWK1}
+exp_metadata_ppWK3    <- exp_metadata %>% dplyr::filter(!Timepoint %in% '1 week recovery, post challenge')
+exp_metadata_ppWK3$Seq_ID2 == colnames(ppWK3_filtered_counts) # must be TRUE!
+```
+
+### Getting started with WGCNA!
+```{r}
+# The following setting is important, do not omit. (as recommended by WGCNA authors - view tutorial)
+options(stringsAsFactors = FALSE)
+```
+
+### DESeqDataSet or 'dds' object (using DESeq2) 
+```{r build dds object}
+
+dds_raw <- DESeqDataSetFromMatrix(countData = all_raw_counts,
+                                 colData = exp_metadata, design = ~ 1) # DESeq Data Set (dds)
+
+dds_ppWK1 <- DESeqDataSetFromMatrix(countData = ppWK1_filtered_counts,
+                                 colData = exp_metadata_ppWK1, design = ~ 1) # DESeq Data Set (dds)
+
+dds_ppWK3 <- DESeqDataSetFromMatrix(countData = ppWK3_filtered_counts,
+                                 colData = exp_metadata_ppWK3, design = ~ 1) # DESeq Data Set (dds)
+
+```
+
+### Transform the data
+```{r transform dds object data}
+
+dds_raw.vst            <- vst(dds_raw) # transform it vst (variance stabilized transformation)
+dds_raw.vst.assay      <- assay(dds_raw.vst) # call only the transformed coutns in the dds object
+dds_raw.vst.transposed <- t(dds_raw.vst.assay) # transpose columns to rows and vice versa
+
+
+dds_ppWK1.vst            <- vst(dds_ppWK1) # transform it vst (variance stabilized transformation)
+dds_ppWK1.vst.assay      <- assay(dds_ppWK1.vst) # call only the transformed coutns in the dds object
+dds_ppWK1.vst.transposed <- t(dds_ppWK1.vst.assay) # transpose columns to rows and vice versa
+
+
+dds_ppWK3.vst            <- vst(dds_ppWK3) # transform it vst (variance stabilized transformation)
+dds_ppWK3.vst.assay      <- assay(dds_ppWK3.vst) # call only the transformed coutns in the dds object
+dds_ppWK3.vst.transposed <- t(dds_ppWK3.vst.assay) # transpose columns to rows and vice versa
+
+
+
+```
+
+### Outlier detection - WGCNA Sample tree 
+```{r Sample tree}
+
+# checks before we start.. run dim sanity check
+dim(dds_raw.vst.transposed) # 30 49900
+dim(dds_ppWK1.vst.transposed) # 15 49900
+dim(dds_ppWK3.vst.transposed) # 15 12163
+
+# Outlier genes? goodSamplesGenes -  If the gsg$allOK statement returns TRUE, all genes have passed the cuts. 
+gsg = goodSamplesGenes(dds_raw.vst.transposed, verbose = 3);  # We first check for genes and samples with too many missing values:
+gsg$allOK # FALSE
+
+gsg = goodSamplesGenes(dds_ppWK1.vst.transposed, verbose = 3);  # We first check for genes and samples with too many missing values:
+gsg$allOK # TRUE - If the statement returns TRUE, all genes have passed the cuts. 
+
+gsg = goodSamplesGenes(dds_ppWK3.vst.transposed, verbose = 3);  # We first check for genes and samples with too many missing values:
+gsg$allOK # FALSE 
+
+
+# NOTE: lets move forward with the filtered data, as all genes passed this screening for missing values
+
+# Outlier samples?- here is where the 'tree' comes in!
+# again.. moving forward with WGCNa with ONLY our pre filtered data
+
+# set dimensions and parameters for window size (figure viewing)
+sizeGrWindow(12,9) # change the dimensions if the window is too large or too small.
+par(cex = 0.6);
+par(mar = c(0,4,2,0))
+
+# (1) Response to challenge 
+
+sampleTree_filt_raw = hclust(dist(dds_raw.vst.transposed), method = "average") # cluster the samples to ID obvious outliers
+plot(sampleTree_filt_raw, main = "Sample clustering to detect outliers", 
+     sub="", xlab="", 
+     cex.lab = 1.5, 
+     cex.axis = 1.5, 
+     cex.main = 2) # appears there are three outliers - S4, S36, and S10 - cutoff of 38 will omit
+abline(h = 32, col = "red") # cutoff of 32 - visual with abline here to see if this does the trick!
+
+png("Output/Transcriptomics/WGCNA/challenge/Challenge_ClusterTree_Precut.png", 1000, 1000, pointsize=20) # print
+plot(sampleTree_filt1, main = "Sample clustering to detect outliers", 
+     sub="", xlab="", 
+     cex.lab = 1.5, 
+     cex.axis = 1.5, 
+     cex.main = 2) # appears there are three outliers - S4, S36, and S10 - cutoff of 32 will omit
+abline(h = 32, col = "red") # cutoff of 32 - visual with abline here to see if this does the trick!
+dev.off()
+
+
+# (2) Cohort differences under *match*
+
+
+sampleTree_filt2 = hclust(dist(dds_2filt.vst.transposed), method = "average") # cluster the samples to ID obvious outliers
+plot(sampleTree_filt2, main = "Sample clustering to detect outliers", 
+     sub="", xlab="", 
+     cex.lab = 1.5, 
+     cex.axis = 1.5, 
+     cex.main = 2) # appears there is a single outlier of S36 - cutoff of 30 will omit
+abline(h = 24, col = "red") # cutoff of 40 - visual with abline here to see if this does the trick!
+
+png("Output/Transcriptomics/WGCNA/cohorts/Cohorts_ClusterTree_Precut.png", 1000, 1000, pointsize=20) # print
+plot(sampleTree_filt2, main = "Sample clustering to detect outliers", 
+     sub="", xlab="", 
+     cex.lab = 1.5, 
+     cex.axis = 1.5, 
+     cex.main = 2) # appears there is a single outlier of S36 - cutoff of 40 will omit
+abline(h = 24, col = "red") # cutoff of 40 - visual with abline here to see if this does the trick!
+dev.off()
+
+```
+
+### Outlier omission (from sample trees above) - master dds object + metadata
+
+* remember we have N = 30 (#1) and N = 15 (#2)
+
+* Important outputs!! 
+  - dds_1filt_master
+  - exp_metadata_1_master 
+  - dds_2filt_master
+  - exp_metadata_2_master
+```{r outlier omission - master dds object}
+# overview:
+# below we will, use cutreeStatistic to identify outliers, 
+# use boolean statment to omit from our dds object - creating a master dds object!
+# plot another sample tree and print it 
+# omit these same outliers from our metadata so datasets match!
+
+# (1) Response to challenge 
+clust_filt1 = cutreeStatic(sampleTree_filt1, cutHeight = 32, minSize = 10) # Determine cluster under the line
+table(clust_filt1) # 0 = cut; 1 = kept; says it will cut 3 and save 27; exactly what we want!  
+keepSamples_filt1 = (clust_filt1==1) # 'keepsamples' boolean to call the main dataset
+dds_1filt_master  = dds_1filt.vst.transposed[keepSamples_filt1, ] # integrate the boolean 'keepsamples' to omit outliers 
+nGenes   = ncol(dds_1filt_master) # number of genes == 9866 
+nSamples = nrow(dds_1filt_master) # number of samples == 27 - the cut tree removed 3 samples, exactly what we targetted!
+
+sampleTree_filt1_cut = hclust(dist(dds_1filt_master), method = "average") # cluster and plot again!
+png("Output/Transcriptomics/WGCNA/challenge/Challenge_ClusterTree_Postcut.png.png", 1000, 1000, pointsize=20)
+plot(sampleTree_filt1_cut, main = "Sample clustering to detect outliers", 
+     sub="", 
+     xlab="", 
+     cex.lab = 1.5, 
+     cex.axis = 1.5, 
+     cex.main = 2)
+dev.off()
+
+dim(dds_1filt_master) # 27 9866 - transformed count data now  has 27 samples - 3 omitted
+dim(exp_metadata_1) # 30  8 - trait data still has 30 samples - must omit the same 3!
+
+dds_1filt.Samples      = rownames(dds_1filt_master); # call row names ( as 'Sample_num' in the metadata!) in the master dds object 
+exp_metadata_1_cut     = match(dds_1filt.Samples, exp_metadata_1$Sample_num); # match the names - calls matching samples!
+exp_metadata_1_master  = exp_metadata_1[exp_metadata_1_cut, -1]; # insert TreatRows as the row numbers in 'd7.Treatment.data'
+rownames(exp_metadata_1_master) =  dds_1filt.Samples 
+all(rownames(exp_metadata_1_master) == rownames(dds_1filt_master)) # should be TRUE
+dim(exp_metadata_1_master) # 27 Samples 7 columns; now we have 27 samples! 
+
+
+# (2) Cohort differences under *match*
+clust_filt2 = cutreeStatic(sampleTree_filt2, cutHeight = 24, minSize = 10) # Determine cluster under the line
+table(clust_filt2) # 0 = cut; 1 = kept; says it will cut 1 and save 14; exactly what we want!  
+keepSamples_filt2 = (clust_filt2==1) # 'keepsamples' boolean to call the main dataset
+dds_2filt_master  = dds_2filt.vst.transposed[keepSamples_filt2, ] # integrate the boolean 'keepsamples' to omit outliers 
+nGenes   = ncol(dds_2filt_master) # number of genes == 12163 
+nSamples = nrow(dds_2filt_master) # number of samples == 14 - the cut tree removed 1 sample, exactly what we targetted!
+
+sampleTree_filt2_cut = hclust(dist(dds_2filt_master), method = "average") # cluster and plot again!
+png("Output/Transcriptomics/WGCNA/cohorts/Cohorts_ClusterTree_Postcut.png.png", 2000, 2000, pointsize=20)
+plot(sampleTree_filt2_cut, main = "Sample clustering to detect outliers", 
+     sub="", 
+     xlab="", 
+     cex.lab = 2.5, 
+     cex.axis = 2.5, 
+     cex.main = 2)
+dev.off()
+
+dim(dds_2filt_master) # 14 12163 - transformed count data now  has 27 samples - 3 omitted
+dim(exp_metadata_2) # 15  8 - trait data still has 30 samples - must omit the same 3!
+
+dds_2filt.Samples      = rownames(dds_2filt_master); # call row names ( as 'Sample_num' in the metadata!) in the master dds object 
+exp_metadata_2_cut     = match(dds_2filt.Samples, exp_metadata_2$Sample_num); # match the names - calls matching samples!
+exp_metadata_2_master  = exp_metadata_2[exp_metadata_2_cut, -2]; # insert TreatRows as the row numbers in 'd7.Treatment.data'
+rownames(exp_metadata_2_master) =  dds_2filt.Samples 
+all(rownames(exp_metadata_2_master) == rownames(dds_2filt_master)) # should be TRUE
+dim(exp_metadata_2_master) # 14 Samples 7 columns; now we have 14 samples! 
+
+```
+
+### Prepare Trait data (from our metadata)
+
+* must convert our string cateogrical variables as numeric factors to run WGCNA
+(1) Response to challenge 
+
+* exp_metadata_1_master
+  - pCO2_history (high and low)
+  - pCO2_exposure (high, moderate, and low)
+  - AllpCO2 (lowxlow, lowxmoderate, lowxhigh, highxhigh, highxmoderate, highxhigh)
+  
+(2) Cohort differences under *match*
+
+* exp_metadata_2_master
+  - pCO2_history (high, moderate, and low)
+  
+```{r Prepare trait data as numeric factors}
+
+# (1) Response to challenge 
+exp_metadata_ppWK1_timepoint  <-  exp_metadata_ppWK1 %>% 
+                                      dplyr::select('Timepoint') %>% 
+                                      dplyr::mutate(postprime     = as.factor(as.numeric(Timepoint == "post-prime")),
+                                                    postchallege  = as.factor(as.numeric(Timepoint == "1 week recovery, post challenge"))) %>% 
+                                      dplyr::select(-Timepoint) # omit - solely the numeric factors remain (0s and 1s)
+exp_metadata_ppWK1_primeduration  <-  exp_metadata_ppWK1 %>% 
+                                      dplyr::select('Prime_treatment') %>% 
+                                      dplyr::mutate(hrs_0   = as.factor(as.numeric(Prime_treatment == "0_hours")),
+                                                    hrs_24  = as.factor(as.numeric(Prime_treatment == "24_hours")),
+                                                    hrs_72      = as.factor(as.numeric(Prime_treatment == "72_hours"))) %>% 
+                                      dplyr::select(-Prime_treatment) # omit - solely the numeric factors remain (0s and 1s)
+exp_metadata_ppWK1_All  <-  exp_metadata_ppWK1 %>% 
+                                  dplyr::select('All_Treatment') %>% 
+                                  dplyr::mutate(postprime_hrs_0     = as.factor(as.numeric(All_Treatment == "post-prime_0_hours")),
+                                                postprime_hrs_24     = as.factor(as.numeric(All_Treatment == "post-prime_24_hours")),
+                                                postprime_hrs_72     = as.factor(as.numeric(All_Treatment == "post-prime_72_hours")),
+                                                postchallege_hrs_0  = as.factor(as.numeric(All_Treatment == "1 week recovery, post challenge_0_hours")),
+                                                postchallegehrs_24 = as.factor(as.numeric(All_Treatment == "1 week recovery, post challenge_24_hours")),
+                                                postchallege_hrs_72 = as.factor(as.numeric(All_Treatment == "1 week recovery, post challenge_72_hours"))) %>% 
+                                  dplyr::select(-All_Treatment) # omit - solely the numeric factors remain (0s and 1s)
+
+unique(exp_metadata_ppWK1$All_Treatment)
+# (2) Cohort differences under *match*
+exp_metadata_2_pCO2history   <-  exp_metadata_2_master %>% 
+                                  dplyr::select('pCO2_history') %>% 
+                                  dplyr::mutate(High     = as.factor(as.numeric(pCO2_history == "severe")),
+                                                Moderate = as.factor(as.numeric(pCO2_history == "moderate")),
+                                                Low      = as.factor(as.numeric(pCO2_history == "low"))) %>% 
+                                  dplyr::select(-pCO2_history) # omit - solely the numeric factors remain (0s and 1s)
+```
+
+
+### Cluster samples by trait (view!)
+
+Use the following:
+
+(1) Response to challenge 
+
+  * sampleTree_filt1_cut - cut sample tree template
+  * exp_metadata_1_pCO2history
+  * exp_metadata_1_pCO2exposure
+  * exp_metadata_1_AllpCO2
+  
+(2) Cohort differences under *match*
+
+  * sampleTree_filt2_cut - cut sample tree template
+  * exp_metadata_2_pCO2history
+```{r cluster saple tree with heatmap traits}
+# (1) Response to challenge 
+
+png("Output/Transcriptomics/WGCNA/challenge/Challenge_ClusterTree_pCO2history.png", 1000, 1000, pointsize=20)
+traitColors_pCO2history_1 = labels2colors(exp_metadata_1_pCO2history); # Convert traits to a color representation
+plotDendroAndColors(sampleTree_filt1_cut, traitColors_pCO2history_1, # Plot the sample dendrogram and the colors underneath.
+                    groupLabels = names(exp_metadata_1_pCO2history), 
+                    main = "Sample dendrogram and trait heatmap (pCO2 history)")
+dev.off()
+
+png("Output/Transcriptomics/WGCNA/challenge/Challenge_ClusterTree_pCO2exposure.png", 1000, 1000, pointsize=20)
+traitColors_pCO2exposure_1 = labels2colors(exp_metadata_1_pCO2exposure); # Convert traits to a color representation
+plotDendroAndColors(sampleTree_filt1_cut, traitColors_pCO2exposure_1, # Plot the sample dendrogram and the colors underneath.
+                    groupLabels = names(exp_metadata_1_pCO2exposure), 
+                    main = "Sample dendrogram and trait heatmap (pCO2 exposure)")
+dev.off()
+
+
+png("Output/Transcriptomics/WGCNA/challenge/Challenge_ClusterTree_pCO2exposure.png", 1000, 1000, pointsize=20)
+traitColors_AllpCO2_1 = labels2colors(exp_metadata_1_AllpCO2); # Convert traits to a color representation
+plotDendroAndColors(sampleTree_filt1_cut, traitColors_AllpCO2_1, # Plot the sample dendrogram and the colors underneath.
+                    groupLabels = names(exp_metadata_1_AllpCO2), 
+                    main = "Sample dendrogram and trait heatmap (pCO2 exposure)")
+dev.off()
+
+# (2) Cohort differences under *match*
+
+png("Output/Transcriptomics/WGCNA/cohorts/Cohorts_ClusterTree_pCO2history.png", 1000, 1000, pointsize=20)
+traitColors_pCO2history_2 = labels2colors(exp_metadata_2_pCO2history); # Convert traits to a color representation
+plotDendroAndColors(sampleTree_filt2_cut, traitColors_pCO2history_2, # Plot the sample dendrogram and the colors underneath.
+                    groupLabels = names(exp_metadata_2_pCO2history), 
+                    main = "Sample dendrogram and trait heatmap (pCO2 history)")
+dev.off()
+
+```
+
+* Enough of the editing and sanity checks, lets get down to it! time to start the good stuff..
+
+### Soft threshold
+
+pickSoftThreshold -  performs the analysis of network topology and aids theuser in choosing a proper soft-thresholding power.
+The user chooses a set of candidate powers (the function provides suitable default values) 
+function returns a set of network indices that should be inspected
+
+```{r soft threshold}
+
+# ppWK1
+powers_1 = c(c(1:10), seq(from = 12, to=20, by=2))
+sft_ppWK1    = pickSoftThreshold(dds_ppWK1.vst.transposed, powerVector = powers_1, verbose = 5) #...wait for this to finish
+sizeGrWindow(9, 5) # set window size 
+png("RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/PostPrime_Week1/ppWK1_ScaleTopology_SoftThresh.png", 1000, 1000, pointsize=20)
+        par(mfrow = c(1,2));
+        cex1 = 0.9;
+        plot(sft_ppWK1$fitIndices[,1], 
+             -sign(sft_ppWK1$fitIndices[,3])*sft_ppWK1$fitIndices[,2], # Scale-free topology fit, fxn of soft-threshold power
+             xlab="Soft Threshold (power)",ylab="Scale Free Topology Model Fit,signed R^2",type="n",
+             main = paste("Scale independence"));
+        text(sft_ppWK1$fitIndices[,1], -sign(sft_ppWK1$fitIndices[,3])*sft_ppWK1$fitIndices[,2],
+             labels=powers_1,cex=cex1,col="red");
+        abline(h=0.90,col="red") # look at at cut off at power of 3 - this line corresponds to using an R^2 cut-off of h
+        plot(sft_ppWK1$fitIndices[,1], sft_ppWK1$fitIndices[,5], # Mean connectivity as a function of the soft-thresholding power
+             xlab="Soft Threshold (power)",ylab="Mean Connectivity", type="n",
+             main = paste("Mean connectivity"))
+        text(sft_ppWK1$fitIndices[,1], sft_ppWK1$fitIndices[,5], labels=powers_1, cex=cex1,col="red")
+dev.off() # output 
+# SUMMARY choose soft threshold of 3
+
+# ppWK1
+powers_1 = c(c(1:10), seq(from = 12, to=20, by=2))
+sft_ppWK3    = pickSoftThreshold(dds_ppWK3.vst.transposed, powerVector = powers_1, verbose = 5) #...wait for this to finish
+sizeGrWindow(9, 5) # set window size 
+png("RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/PostPrime_Week1/ppWK3_ScaleTopology_SoftThresh.png", 1000, 1000, pointsize=20)
+        par(mfrow = c(1,2));
+        cex1 = 0.9;
+        plot(sft_ppWK3$fitIndices[,1], 
+             -sign(sft_ppWK3$fitIndices[,3])*sft_ppWK3$fitIndices[,2], # Scale-free topology fit, fxn of soft-threshold power
+             xlab="Soft Threshold (power)",ylab="Scale Free Topology Model Fit,signed R^2",type="n",
+             main = paste("Scale independence"));
+        text(sft_ppWK3$fitIndices[,1], -sign(sft_ppWK3$fitIndices[,3])*sft_ppWK3$fitIndices[,2],
+             labels=powers_1,cex=cex1,col="red");
+        abline(h=0.90,col="red") # look at at cut off at power of 3 - this line corresponds to using an R^2 cut-off of h
+        plot(sft_ppWK3$fitIndices[,1], sft_ppWK3$fitIndices[,5], # Mean connectivity as a function of the soft-thresholding power
+             xlab="Soft Threshold (power)",ylab="Mean Connectivity", type="n",
+             main = paste("Mean connectivity"))
+        text(sft_ppWK3$fitIndices[,1], sft_ppWK3$fitIndices[,5], labels=powers_1, cex=cex1,col="red")
+dev.off() # output 
+# SUMMARY choose soft threshold of 5
+```
+
+# Begin step-wise module construction:  
+
+###  Step 1 = create adjacency matrix 
+
+(1) Response to challenge ppWK1
+  * from the visual above, use soft threshold of 3
+  * call a 'sign' matrix using dds_1filt_master
+  
+(2) ppWK3
+
+  * from the visual above, use soft threshold of 5
+  * call a 'sign' matrix using dds_2filt_master
+
+```{r adjacency matrix}
+# (1) Response to challenge 
+softPower_ppWK1      = 3# set your soft threshold based on the plots above 
+adjacency_sign_ppWK1 = adjacency(dds_ppWK1.vst.transposed, power = softPower_ppWK1, type="signed") # this takes a long time.. just wait...
+
+# (2) Cohort differences under *match*
+softPower_ppWK3      = 5 # set your soft threshold based on the plots above 
+adjacency_sign_ppWK3 = adjacency(dds_ppWK3.vst.transposed, power = softPower_ppWK3, type="signed") # this takes a long time.. just wait...
+
+```
+
+
+### Step 2: Turn adjacency into topological overlap matrix
+```{r topological overlap matrix}
+# (1) Response to challenge 
+TOM_sign_ppWK1       = TOMsimilarity(adjacency_sign_ppWK1, TOMType="signed")  # this takes a long time.. just wait...
+dissTOM_sign_ppWK1   = 1-TOM_sign_ppWK1
+
+# (2) Cohort differences under *match*
+TOM_sign_ppWK3       = TOMsimilarity(adjacency_sign_ppWK3, TOMType="signed")  # this takes a long time.. just wait...
+dissTOM_sign_ppWK3   = 1-TOM_sign_ppWK3
+
+```
+
+
+### Step 3: Call the hierarchical clustering function - plot the tree
+```{r hierarchical clustering}
+# (1) Response to challenge 
+geneTree_sign_ppWK1   = hclust(as.dist(dissTOM_sign_ppWK1), method = "average");
+sizeGrWindow(12,9)
+plot(geneTree_sign_ppWK1, 
+     xlab="", 
+     sub="", 
+     main = "Gene clustering on TOM-based dissimilarity - SIGNED",
+     labels = FALSE, 
+     hang = 0.04)
+
+# (2) Cohort differences under *match*
+geneTree_sign_ppWK3   = hclust(as.dist(dissTOM_sign_ppWK3), method = "average");
+sizeGrWindow(12,9)
+plot(geneTree_sign_ppWK3, 
+     xlab="", 
+     sub="", 
+     main = "Gene clustering on TOM-based dissimilarity - SIGNED",
+     labels = FALSE, 
+     hang = 0.04)
+
+```
+
+
+### Step 4: Set module size and 'cutreeDynamic' to create clusters
+```{r set size and view module table}
+minModuleSize = 100; # WGCNA authors recomend diligence when calling module size to avoid too many/too few modules...
+
+# (1) Response to challenge 
+dynamicMods_sign_ppWK1 = cutreeDynamic(dendro = geneTree_sign_ppWK1, distM = dissTOM_sign_ppWK1,
+                                 deepSplit = 1, pamRespectsDendro = FALSE,
+                                 minClusterSize = minModuleSize);
+table(dynamicMods_sign_ppWK1) # view the number of genes per module 
+# dynamicMods_sign_1
+#    1    2    3    4    5    6    7    8    9   10   11   12   13   14   15   16   17   18   19   20   21 
+# 4478 1895 1756  668  595  450  448  448  425  333  324  322  298  245  228  209  205  196  187  177  159 
+
+# (2) Cohort differences under *match*
+dynamicMods_sign_ppWK3 = cutreeDynamic(dendro = geneTree_sign_ppWK3, distM = dissTOM_sign_ppWK3,
+                                 deepSplit = 1, pamRespectsDendro = FALSE,
+                                 minClusterSize = minModuleSize);
+table(dynamicMods_sign_ppWK3) # view the number of genes per module 
+# dynamicMods_sign_2
+#    1    2    3    4    5    6    7    8    9   10   11   12   13   14   15   16   17   18 
+# 1536 1085  997  972  895  819  803  727  706  597  562  534  468  398  304  277  259  224
+```
+
+
+### Step 5: convert numeric network to colors and plot the dendrogram
+```{r color modules and visualize}
+
+# (1) Response to challenge 
+dynamicColors_sign_ppWK1 = labels2colors(dynamicMods_sign_ppWK1) # add colors to module labels (previously numbers)
+table(dynamicColors_sign_ppWK1) # lets look at this table...
+     #   black         blue        brown         cyan      darkred        green  greenyellow       grey60    lightcyan   lightgreen  lightyellow 
+     #     448         1895         1756          245          159          595          324          205          209          196          187 
+     # magenta midnightblue         pink       purple          red    royalblue       salmon          tan    turquoise       yellow 
+     #     425          228          448          333          450          177          298          322         4478          668 
+sizeGrWindow(8,6)
+png("RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/ppWK1_Dendrogram.png", 1000, 1000, pointsize=20)
+plotDendroAndColors(geneTree_sign_ppWK1, dynamicColors_sign_ppWK1, "Dynamic Tree Cut - SIGNED",
+                    dendroLabels = FALSE, hang = 0.03,
+                    addGuide = TRUE, guideHang = 0.05,
+                    main = "Gene dendrogram and module colors 'SIGNED'")
+dev.off()
+
+# (2) Cohort differences under *match*
+dynamicColors_sign_ppWK3 = labels2colors(dynamicMods_sign_ppWK3) # add colors to module labels (previously numbers)
+table(dynamicColors_sign_ppWK3) # lets look at this table...
+# dynamicColors_sign_2
+       # black         blue        brown         cyan        green  greenyellow       grey60    lightcyan   lightgreen      magenta midnightblue 
+       #   803         1085          997          398          895          562          259          277          224          706          304 
+       #  pink       purple          red       salmon          tan    turquoise       yellow 
+       #   727          597          819          468          534         1536          972 
+sizeGrWindow(8,6)
+png("Output/Transcriptomics/WGCNA/cohorts/Cohorts_Dendrogram.png", 1000, 1000, pointsize=20)
+plotDendroAndColors(geneTree_sign_2, dynamicColors_sign_ppWK3, "Dynamic Tree Cut - SIGNED",
+                    dendroLabels = FALSE, hang = 0.03,
+                    addGuide = TRUE, guideHang = 0.05,
+                    main = "Gene dendrogram and module colors 'SIGNED'")
+dev.off()
+
+```
+
+
+### Step 6: Calculate Eigengenes - view thier connectivity based on 'MEDiss = 1-cor(MEs)'
+```{r}
+# (1) ppWK1
+MEList_ppWK1 = moduleEigengenes(dds_ppWK1.vst.transposed, colors = dynamicColors_sign_ppWK1)
+MEs_ppWK1    = MEList_ppWK1$eigengenes # you can view MEs, condenses gene counts down to a single number for each sample representive of that 
+MEDiss_ppWK1 = 1-cor(MEs_ppWK1); # Calculate dissimilarity of module eigengenes
+METree_ppWK1 = hclust(as.dist(MEDiss_ppWK1), method = "average") # Cluster module eigengenes
+
+sizeGrWindow(7, 6)
+png("RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/ppWK1_ClusterEigengenes.png", 1000, 1000, pointsize=20)
+plot(METree_ppWK1, main = "Clustering of module eigengenes - SIGNED (dissimilarity calc = MEDiss = 1-cor(MEs))",
+     xlab = "", sub = "")
+dev.off()
+
+# (2) ppWK3
+MEList_ppWK3 = moduleEigengenes(dds_ppWK3.vst.transposed, colors = dynamicColors_sign_ppWK3)
+MEs_ppWK3    = MEList_ppWK3$eigengenes # you can view MEs, condenses gene counts down to a single number for each sample representive of that 
+MEDiss_ppWK3 = 1-cor(MEs_ppWK3); # Calculate dissimilarity of module eigengenes
+METree_ppWK3 = hclust(as.dist(MEDiss_ppWK3), method = "average") # Cluster module eigengenes
+
+sizeGrWindow(7, 6)
+png("Output/Transcriptomics/WGCNA/challenge/Challenge_ClusterEigengenes.png", 1000, 1000, pointsize=20)
+plot(METree_ppWK3, main = "Clustering of module eigengenes - SIGNED (dissimilarity calc = MEDiss = 1-cor(MEs))",
+     xlab = "", sub = "")
+dev.off()
+
+```
+
+**Note** connectivity of the cohorts eigenges resulted in redundant module-eignenge correlations 
+Feel free to run everything through to the heatmap stage to see what I mean here, inpaticular 
+modules brown and black have thesame correlation and are clustered together! 
+modules tan and grey60 also have the same correlation BUT are not clustered together. 
+**Objectve** use 'MEDissThres' to cut this tree consolidating together redundant modules, our main target is 
+modules brown and blank however this wil likely merge more modules as well. 
+
+* view the tree from the previous chunk, what heigh can we assign as 'MEDissThres' to merge brown and black?
+  - appears 0.4 should do it, run a few and plot to visualize the outcome of different heights! 
+```{r} 
+
+# assign cut herigheignengene tree! 
+MEDissThres_ppWK1 = 0.6 # call the cut height
+# Plot the cut line into the dendrogram
+plot(METree_ppWK1, main = "Clustering of module eigengenes (dissimilarity calc = MEDiss = 1-cor(MEs))",
+     xlab = "", sub = "") +
+  abline(h=MEDissThres_ppWK1, col = "red") # add the line to the tree
+
+# save with the abline added
+sizeGrWindow(7, 6)
+png("RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/ppWK1_ClusterEigengenes.png", 1000, 1000, pointsize=20)
+plot(METree_ppWK1, main = "Clustering of module eigengenes (dissimilarity calc = MEDiss = 1-cor(MEs))",
+     xlab = "", sub = "") +
+  abline(h=MEDissThres_ppWK1, col = "red") # add the line to the tree
+dev.off()
+
+
+# 'Merge' Specify the cut line for the dendrogram (module) - Calc MODULE EIGENGENES (MEs_2_merge)
+
+# Call an automatic merging function
+MEList_ppWK1_merge = mergeCloseModules(dds_ppWK1.vst.transposed, dynamicColors_sign_ppWK1, cutHeight = MEDissThres_ppWK1, verbose = 3) 
+# merge = mergeCloseModules(dds.d14_vst, dynamicColors_sign, cutHeight = 0.3, verbose = 3) # signed TOM 
+# important! I intentially called cutheaight below the modules (0.3 above) to see the downstream trajetory 
+# of these modules before shrunk down. Look below for the dendrogram including the raw and the merged modules 
+# appears the module merging is unneccessary considering the low number of moduales already 
+# The merged module colors
+dynamicColors_sign_ppWK1_merge = MEList_ppWK1_merge$colors;
+table(dynamicColors_sign_ppWK1_merge)
+      # black        blue       brown        cyan       green   lightcyan lightyellow         red      salmon         tan      yellow 
+      #   835        6874        2181         245         800         209         635         450         298         851         668 
+# Eigengenes of the new merged modules:
+MEs_ppWK1_merge = MEList_ppWK1_merge$newMEs;
+MEDiss_ppWK1_merge = 1-cor(MEs_ppWK1_merge); # Calculate dissimilarity of module eigengenes
+METree_ppWK1_merge = hclust(as.dist(MEDiss_ppWK1_merge), method = "average") # Cluster module eigengenes
+
+sizeGrWindow(7, 6)
+png("RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/ppWK1_ClusterEigengenes_merge.png", 1000, 1000, pointsize=20)
+plot(METree_ppWK1_merge, main = "Clustering of module eigengenes - SIGNED (dissimilarity calc = MEDiss = 1-cor(MEs))",
+     xlab = "", sub = "")
+dev.off()
+```
+
+
+### Step 9: Commit to mergedcolors as 'MEs' and 'moduleColors'
+```{r save module eigengenes!}
+colorOrder = c("grey", standardColors(50));
+
+# (1) ppWK1
+moduleColors_ppWK1 = dynamicColors_sign_ppWK1_merge
+moduleLabels_ppWK1 = match(moduleColors_ppWK1, colorOrder)-1;
+
+# (2) Cohort differences under *match* SPECIFY THE NEW CUT LINE! 
+moduleColors_2 = dynamicColors_sign_2
+moduleLabels_2 = match(moduleColors_2, colorOrder)-1;
+
+```
+
+#### CHECKPOINT - SAVE 
+```{r checkpoint - save data}
+# (1) ppWK1
+save(dds_ppWK1, dds_raw.vst, exp_metadata_ppWK1,
+     MEs_ppWK1, MEs_ppWK1_merge, moduleLabels_ppWK1, moduleColors_ppWK1,  # Save module colors and labels for use in subsequent parts
+     file = "RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/PostPrime_Week1/ppWK1-networkConstruction-stepByStep.RData")
+
+write.csv(MEs_ppWK1_merge, file = "RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/PostPrime_Week1/ppWK1_ModulEigengenes.csv") # save the module eigengenes
+
+# (2) ppWK3
+save(dds_ppWK1, dds_raw.vst, exp_metadata_ppWK1,
+     MEs_ppWK1, moduleLabels_ppWK1, moduleColors_ppWK1,  # Save module colors and labels for use in subsequent parts
+     file = "RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/ppWK1-networkConstruction-stepByStep.RData")
+
+write.csv(MEs_ppWK3, file = "RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/ppWK3_ModulEigengenes.csv") # save the module eigengenes
+```
+
+#### CHECKPOINT - LOAD
+```{r checkpoint - save data}
+# (1) Response to challenge 
+load(file = "RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/PostPrime_Week1/ppWK1-networkConstruction-stepByStep.RData")
+
+# (2) Cohort differences under *match*
+load(file = "Output/Transcriptomics/WGCNA/cohorts/Cohorts-networkConstruction-stepByStep.RData")
+
+```
+
+# Advanced plotting 
+
+### module trait correlations
+
+(1) Response to challenge 
+
+  * exp_metadata_1_pCO2history
+  * exp_metadata_1_pCO2exposure
+  * exp_metadata_1_AllpCO2
+  
+(2) Cohort differences under *match*
+
+  * exp_metadata_2_pCO2history
+  
+```{r}
+nSamples_ppWK1 = 38
+# (1) ppWK1
+timepoint_ppWK1.asnum             <- data.frame(lapply(exp_metadata_ppWK1_timepoint, 
+                                                    function(x) as.numeric(as.character(x))),
+                                              check.names=F, 
+                                              row.names = row.names(exp_metadata_ppWK1_timepoint))
+moduleTraitCor_timepoint_ppWK1    <- cor(MEs_ppWK1, timepoint_ppWK1.asnum, use = "p");
+moduleTraitPvalue_timepoint_ppWK1 <- corPvalueStudent(moduleTraitCor_timepoint_ppWK1, nSamples_ppWK1);
+
+
+
+primeduration_ppWK1.asnum             <- data.frame(lapply(exp_metadata_ppWK1_primeduration, 
+                                                    function(x) as.numeric(as.character(x))),
+                                              check.names=F, 
+                                              row.names = row.names(exp_metadata_ppWK1_primeduration))
+moduleTraitCor_primeduration_ppWK1    <- cor(MEs_ppWK1, primeduration_ppWK1.asnum, use = "p");
+moduleTraitPvalue_primeduration_ppWK1 <- corPvalueStudent(moduleTraitCor_primeduration_ppWK1, nSamples_ppWK1);
+
+
+
+All_ppWK1.asnum             <- data.frame(lapply(exp_metadata_ppWK1_All, 
+                                                    function(x) as.numeric(as.character(x))),
+                                              check.names=F, 
+                                              row.names = row.names(exp_metadata_ppWK1_All))
+moduleTraitCor_All_ppWK1    <- cor(MEs_ppWK1, All_ppWK1.asnum, use = "p");
+moduleTraitPvalue_All_ppWK1 <- corPvalueStudent(moduleTraitCor_All_ppWK1, nSamples_ppWK1);
+
+
+```
+
+
+### Heatmaps
+```{r Heatmaps}
+sizeGrWindow(10,10)
+# (1) Response to challenge 
+
+timepoint_ppWK1.text <-  as.matrix(signif(moduleTraitPvalue_timepoint_ppWK1, 3))
+timepoint_ppWK1.COR  <-  as.matrix(signif(moduleTraitCor_timepoint_ppWK1, 3))
+pa                  = cluster::pam(timepoint_ppWK1.COR, k = 3)
+col_fun             = circlize::colorRamp2(c(-0.5, 0, 0.5), c("blue", "white", "red"))
+pdf("RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/PostPrime_Week1/PrePostChallenge_Heatmap.pdf", width=5, height=6)
+Heatmap(moduleTraitCor_timepoint_ppWK1, 
+        name = "gene_cor", 
+        rect_gp = gpar(col = "grey", lwd = 1),
+        column_title = "All samples pCO2history (Low v. High)", 
+        column_title_gp = gpar(fontsize = 12, fontface = "bold"),
+        # row_title = "WGCNA modules",
+        #row_km = 4, 
+        column_km = 1,
+        row_split = paste0("clstr", pa$clustering),
+        row_gap = unit(5, "mm"),
+        column_gap = unit(5, "mm"),
+        # grid.text(matrix(textMatrix)),
+        # border = TRUE,
+        border = TRUE,
+        col = col_fun,
+        cell_fun = function(j, i, x, y, width, height, fill) {
+          grid.text(sprintf("%.1f", timepoint_ppWK1.text[i, j]), x, y, gp = gpar(fontsize = 10))
+        })
+dev.off()
+
+
+
+primeduration_ppWK1.text <-  as.matrix(signif(moduleTraitPvalue_primeduration_ppWK1, 3))
+primeduration_ppWK1.COR  <-  as.matrix(signif(moduleTraitCor_primeduration_ppWK1, 3))
+pa                  = cluster::pam(primeduration_ppWK1.COR, k = 3)
+col_fun             = circlize::colorRamp2(c(-0.5, 0, 0.5), c("blue", "white", "red"))
+pdf("RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/PostPrime_Week1/Prime_Heatmap.pdf", width=5, height=6)
+Heatmap(moduleTraitCor_primeduration_ppWK1, 
+        name = "gene_cor", 
+        rect_gp = gpar(col = "grey", lwd = 1),
+        column_title = "All samples pCO2history (Low v. High)", 
+        column_title_gp = gpar(fontsize = 12, fontface = "bold"),
+        # row_title = "WGCNA modules",
+        #row_km = 4, 
+        column_km = 1,
+        row_split = paste0("clstr", pa$clustering),
+        row_gap = unit(5, "mm"),
+        column_gap = unit(5, "mm"),
+        # grid.text(matrix(textMatrix)),
+        # border = TRUE,
+        border = TRUE,
+        col = col_fun,
+        cell_fun = function(j, i, x, y, width, height, fill) {
+          grid.text(sprintf("%.1f", primeduration_ppWK1.text[i, j]), x, y, gp = gpar(fontsize = 10))
+        })
+dev.off()
+
+
+
+
+
+
+All_ppWK1.text <-  as.matrix(signif(moduleTraitPvalue_All_ppWK1, 3))
+All_ppWK1.COR  <-  as.matrix(signif(moduleTraitCor_All_ppWK1, 3))
+pa                  = cluster::pam(All_ppWK1.COR, k = 5)
+col_fun             = circlize::colorRamp2(c(-0.5, 0, 0.5), c("blue", "white", "red"))
+pdf("RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/PostPrime_Week1/Prime_x_PrePostChallenge_Heatmap.pdf", width=5, height=6)
+Heatmap(moduleTraitCor_All_ppWK1, 
+        name = "gene_cor", 
+        rect_gp = gpar(col = "grey", lwd = 1),
+        column_title = "All samples pCO2history (Low v. High)", 
+        column_title_gp = gpar(fontsize = 12, fontface = "bold"),
+        # row_title = "WGCNA modules",
+        #row_km = 4, 
+        column_km = 1,
+        row_split = paste0("clstr", pa$clustering),
+        row_gap = unit(5, "mm"),
+        column_gap = unit(5, "mm"),
+        # grid.text(matrix(textMatrix)),
+        # border = TRUE,
+        border = TRUE,
+        col = col_fun,
+        cell_fun = function(j, i, x, y, width, height, fill) {
+          grid.text(sprintf("%.1f", All_ppWK1.text[i, j]), x, y, gp = gpar(fontsize = 10))
+        })
+dev.off()
+
+```
+
+
+### GeneModuleMembership - geneTraitSignificance - GSPvalue
+
+*  quantify associations of individual genes with our trait of interest 
+Use the followin files: 
+
+# (1) Response to challenge 
+  - dds_1filt_master
+  - MEs_1
+  - exp_metadata_1_AllpCO2
+```{r}
+# (1) Response to challenge 
+
+modNames_ppWK1             = substring(names(MEs_ppWK1), 3) # name all the modules, from 3rd character on (first two are ME)
+geneModuleMembership_ppWK1 = as.data.frame(cor(dds_ppWK1.vst.transposed, MEs_ppWK1, use = "p"));
+MMPvalue_ppWK1             = as.data.frame(corPvalueStudent(as.matrix(geneModuleMembership_ppWK1), nSamples_ppWK1));
+
+names(geneModuleMembership_ppWK1) = paste("MM", modNames_ppWK1, sep="");
+names(MMPvalue_ppWK1) = paste("p.MM", modNames_ppWK1, sep="");
+
+control = as.data.frame(as.numeric(exp_metadata_ppWK1_All$postprime_hrs_0)); # Define variable containing the desired column 
+names(control) = "postprime_hrs_0"
+control_geneTraitSignificance = as.data.frame(cor(dds_ppWK1.vst.transposed, control, use = "p"));
+control_GSPvalue = as.data.frame(corPvalueStudent(as.matrix(control_geneTraitSignificance), nSamples_ppWK1));
+names(control_geneTraitSignificance) = paste("GS.", names(control), sep=""); # pearsons correlationbetween reads and the lowlow group
+names(control_GSPvalue) = paste("p.GS.", names(control), sep=""); # corPvalueStudent
+
+# (2) Cohort differences under *match*
+
+modNames_2             = substring(names(MEs_2), 3) # name all the modules, from 3rd character on (first two are ME)
+geneModuleMembership_2 = as.data.frame(cor(dds_2filt_master, MEs_2, use = "p"));
+MMPvalue_2             = as.data.frame(corPvalueStudent(as.matrix(geneModuleMembership_2), nSamples_2));
+
+names(geneModuleMembership_2) = paste("MM", modNames_2, sep="");
+names(MMPvalue_2) = paste("p.MM", modNames_2, sep="");
+
+low = as.data.frame(as.numeric(exp_metadata_2_pCO2history$Low)); # Define variable containing the desired column 
+names(low) = "low"
+low_geneTraitSignificance = as.data.frame(cor(dds_2filt_master, low, use = "p"));
+low_GSPvalue = as.data.frame(corPvalueStudent(as.matrix(low_geneTraitSignificance), nSamples_2));
+names(low_geneTraitSignificance) = paste("GS.", names(low), sep=""); # pearsons correlationbetween reads and the low group
+names(low_GSPvalue) = paste("p.GS.", names(low), sep=""); # corPvalueStudent
+
+
+```
+
+
+### Sanity check - count genes in modules
+```{r}
+# (1) Response to challenge 
+length(colnames(dds_1filt_master)[moduleColors_1=="blue"]) # 1763 total genes in the blue module
+length(colnames(dds_1filt_master)[moduleColors_1=="red"]) # 619 total genes in the red module
+
+
+# (2) Cohort differences under *match*
+length(colnames(dds_2filt_master)[moduleColors_2=="blue"]) # 1085 total genes in the blue module
+length(colnames(dds_2filt_master)[moduleColors_2=="red"]) # 819 total genes in the red module
+
+
+```
+
+
+### Call annotation data (prep for downstream GO, KEGG, etc.)
+```{r}
+annot = read.csv(file = "C:/Users/gurrs/Documents/6_Github_repositories/SamGurr/Cgigas_temperature_prime/RAnalysis/Data/Fall_2025/Transcriptomics/metadata/seq_id_Mgigas_master.csv",header = T) 
+dim(annot) # 60396     9
+names(annot)  # colnames 
+# [1] "X"                   "NCBI_refseq"         "type"                "start"               "end"                 "Mgigas_TranscriptID"
+# [7] "Mgigas_GeneID"       "Mgigas_ProteinID"    "chrom_num"      
+probes1       = names(as.data.frame(dds_ppWK1.vst.transposed))
+probes1annot = match(probes1, annot$Mgigas_TranscriptID)
+
+probes2       = names(as.data.frame(dds_2filt_master))
+probes2annot = match(probes2, annot$transcript_id)
+
+# The following is the number or probes without annotation:
+
+sum(is.na(probes1annot)) # 1589
+length(probes1annot) # 9866 - 1589 = xxx of the filtered gene set has annotation via this Cvirg blast method
+((9866-1589)/9866)*100 # 83.89418 % of genes annotated
+
+sum(is.na(probes2annot)) # 1990
+length(probes2annot) # 12163 - 1990 = xxx of the filtered gene set has annotation via this Cvirg blast method
+((12163-1990)/12163)*100 # 83.6389 % of genes annotated
+
+
+
+# use 'AirrdiansTranscript_Proteinnames' to merge the names at the end of the chunk below - update it
+Airr_Cvirg_diamond   <- read.csv(file = "Data/Transcriptomics/metadata/seq_id_AirrCvirg_MERGED_master.csv",header = T) %>% 
+                                        dplyr::rename('Cvirginica_TranscriptID' = 'blastxEval_CvirgTranscriptID') %>% 
+                                        dplyr::select('sseqid', 
+                                                      'Cvirginica_TranscriptID')
+Cvirg_KEGGIDs_Ref   <- read.csv(file = "Data/Transcriptomics/metadata/Seq_Cvirg_Reference.csv",header = T)
+
+Airr_Cvirg_Cgig_KEGG <- merge(Cvirg_KEGGIDs_Ref, Airr_Cvirg_diamond, by = 'Cvirginica_TranscriptID') %>% 
+                          dplyr::rename(Airradians.TranscriptID = sseqid,
+                                        Protein_name = Cvirginica_Protein_name)
+
+AirrdiansTranscript <- Challenge_ModuleMembership %>% dplyr::select(Airradians.TranscriptID)
+nrow(Airr_Cvirg_Cgig_KEGG) # 34689
+AirrdiansTranscript_Proteinnames <- (merge(AirrdiansTranscript, Airr_Cvirg_Cgig_KEGG, by = "Airradians.TranscriptID", all = TRUE)) %>% 
+                                          dplyr::select(Airradians.TranscriptID, Protein_name)
+
+```
+
+
+### Assemble final dataframe with MM.modle Pval.module and annotation
+```{r}
+# 
+names(low_geneTraitSignificance)
+nrow(low_geneTraitSignificance)
+length(probes2annot)
+names(low_GSPvalue)
+geneInfo_GROUPS_ppWK1 = data.frame(Mgigas_TranscriptID = annot$Mgigas_TranscriptID[probes1annot],
+                               Mgigas_GeneID = annot$Mgigas_GeneID[probes1annot],
+                               Mgigas_ProteinID = annot$Mgigas_ProteinID[probes1annot],
+                               moduleColor      = moduleColors_ppWK1,
+                               control_geneTraitSignificance, control_GSPvalue)
+
+modOrder_ppWK1 = order(-abs(cor(MEs_ppWK1, control, use = "p"))); # order by the strength of the correlation between module and trait
+
+for(mod in 1:ncol(geneModuleMembership_ppWK1)) { # Add module membership information in the chosen order
+
+  oldNames = names(geneInfo_GROUPS_ppWK1)
+  geneInfo_GROUPS_ppWK1 = data.frame(geneInfo_GROUPS_ppWK1, geneModuleMembership_ppWK1[, modOrder_ppWK1[mod]], 
+                               MMPvalue_ppWK1[, modOrder_ppWK1[mod]]);
+  names(geneInfo_GROUPS_ppWK1) = c(oldNames, paste("MM.", modNames_ppWK1[modOrder_ppWK1[mod]], sep=""),
+                               paste("p.MM.", modNames_ppWK1[modOrder_ppWK1[mod]], sep=""))
+}
+
+geneOrder_ppWK1       = order(geneInfo_GROUPS_ppWK1$moduleColor, -abs(geneInfo_GROUPS_ppWK1$GS.postprime_hrs_0)); # Order  by geneTraitSignificance
+geneInfo_GROUPS_ppWK1 = geneInfo_GROUPS_ppWK1[geneOrder_ppWK1, ]
+nrow(geneInfo_GROUPS_ppWK1 %>% dplyr::filter(moduleColor == 'red')) == 
+  length(colnames(dds_ppWK1.vst.transposed)[moduleColors_ppWK1=="red"]) # must be TRUE!
+
+geneInfo_GROUPS_ppWK1_tidy <- geneInfo_GROUPS_ppWK1 %>% na.omit() |> 
+                           dplyr::select(!Mgigas_TranscriptID) %>% 
+                           tibble::rownames_to_column("Mgigas_TranscriptID")
+
+
+# update the annotation protein names - there will otherwise be far too many NAs
+
+# merge to update the protein names 
+geneInfo_GROUPS_2_tidy <- merge( (geneInfo_GROUPS_ppWK1_tidy %>% 
+                                    dplyr::select(!Protein_name)), 
+                                 AirrdiansTranscript_Proteinnames, by = "Airradians.TranscriptID")
+write.csv(geneInfo_GROUPS_ppWK1_tidy, file = "RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/ppWK1_WGCNA_ModulMembership.csv")
+
+```
+
+### vstExp plots for all modules
+
+(1) Response to challenge 
+
+Use the following datasets (load in the .RData file)
+  - dds_1filt - the dds object run on filtered matrix
+  - dds_1filt_master - the vst transformed dds object used for WGCNA
+  - exp_metadata_1_master
+  - exp_metadata_1_pCO2history
+  - exp_metadata_1_pCO2exposure
+  - exp_metadata_1_AllpCO2
+  - moduleColors_1
+```{r Plots for Response to challenge}
+# load data and read in the module membership master file 
+load(file = "RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/PostPrime_Week1/ppWK1-networkConstruction-stepByStep.RData")
+ppWK1_ModuleMembership  <- read.csv(file="RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/PostPrime_Week1/ppWK1_WGCNA_ModulMembership.csv", 
+                                        sep=',', header=TRUE) %>% dplyr::select(!X)
+
+
+# log transform the dds object
+dds_ppWK1_rlogtrans <- as.data.frame(rlogTransformation(assay(dds_ppWK1))) # rlog transoform the expression data matrix (dds object)
+dim(dds_ppWK1_rlogtrans) # 14046    38 - note there are 30 samples here, not ommitted from when run WGCNA
+dds_ppWK1_rlog_trim <- dds_ppWK1_rlogtrans[,rownames(dds_ppWK1)] # overlap with the vst master to omit the 3 samples
+dim(dds_ppWK1_rlog_trim) # 9866   27 - we now have the correct number of samples!
+dds_ppWK1_rlog_master <- tibble::rownames_to_column(dds_ppWK1_rlogtrans,"Mgigas_TranscriptID") # rownames as first column
+
+# write out this rlog tranformed master data (used for plotting below1) 
+write.csv(dds_ppWK1_rlog_master, file = "RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/PostPrime_Week1/ppWK1_rlog_transformed.csv")
+
+
+# log transform the dds object
+dds_ppWK1_vst <- as.data.frame(vst(assay(dds_ppWK1))) # rlog transoform the expression data matrix (dds object)
+dim(dds_ppWK1_vst) # 14046    38- note there are 30 samples here, not ommitted from when run WGCNA
+dds_1filt_vst_trim <- dds_ppWK1_vst[,rownames(dds_1filt_master)] # overlap with the vst master to omit the 3 samples
+dim(dds_ppWK1_vst_trim) # 9866   27 - we now have the correct number of samples!
+dds_ppWK1_vst_master <- tibble::rownames_to_column(dds_ppWK1_vst,"Mgigas_TranscriptID") # rownames as first column
+
+# write out this rlog tranformed master data (used for plotting below1) 
+write.csv(dds_ppWK1_vst_master, file = "RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/PostPrime_Week1/ppWK1_vst_transformed.csv")
+
+
+
+# call the module colors 
+modcolor <- as.data.frame(unique(ppWK1_ModuleMembership$moduleColor))
+names(modcolor)[1] <- "color"
+exp_metadata_ppWK1 <- exp_metadata_ppWK1 |> dplyr::rename(Sample_num = Seq_ID2) 
+
+library(ggpubr)
+for(i in 1:nrow(modcolor)) {
+  
+  # vst read count date - narrow the columns - reshape and rename
+  Mod_geneIDs     <- ppWK1_ModuleMembership %>% 
+                        dplyr::filter(moduleColor %in% modcolor[i,]) %>%  
+                        dplyr::select("Mgigas_TranscriptID") %>%  na.omit()
+  vst_Mod        <- dds_ppWK1_vst_master %>% dplyr::filter(Mgigas_TranscriptID %in% Mod_geneIDs[,1])
+  vst_Mod_MELT   <- melt(vst_Mod, id=("Mgigas_TranscriptID")) # melt using reshape2
+  names(vst_Mod_MELT)[(2:3)] <-  c('Sample_num', 'vst_Expression') # change column names
+  
+  # merge by common row values 'Sample.Name'
+  
+  
+  merged_Expdata_Mod <- merge(vst_Mod_MELT, exp_metadata_ppWK1, by ='Sample_num')
+  
+  # mean Exp response table 
+  meanEXp_Mod <- merged_Expdata_Mod %>% 
+    dplyr::select(c('Sample_num','vst_Expression','Timepoint', 'Prime_treatment', 'All_Treatment')) %>% 
+    group_by(Sample_num, Timepoint, Prime_treatment, All_Treatment) %>%
+    dplyr::summarize(mean.vstExp = mean(vst_Expression), 
+                     sd.vstExp = sd(vst_Expression))
+  
+   
+  # summarize datasets further by treatment period  =========================================================================================== #
+  # remember:this is a mean of a mean!! First we complete mean vst exp by sample id (compiling all red module genes) - next all sample IDs by the treatment period (below
+  # I will use these for mean SE plots 
+  
+  # pCO2 history ========================== #
+  
+  meanEXp_Summary.Prime <- meanEXp_Mod %>% 
+                                  group_by(Prime_treatment) %>%
+                                  dplyr::summarize(mean = mean(mean.vstExp), 
+                                                   sd = sd(sd.vstExp),
+                                                   n = n(), 
+                                                   se = sd/sqrt(n))
+  
+  # pCO2 exposure  ======================== #
+  
+  meanEXp_Summary.PrePostChallenge <- meanEXp_Mod %>% 
+                                group_by(Timepoint) %>%
+                                dplyr::summarize(mean = mean(mean.vstExp), 
+                                                 sd = sd(sd.vstExp),
+                                                 n = n(), 
+                                                 se = sd/sqrt(n))
+  
+  # all pCO2 groups ======================= #
+  
+  meanEXp_Summary.All <- meanEXp_Mod %>% 
+                                group_by(Prime_treatment, Timepoint, All_Treatment) %>%
+                                dplyr::summarize(mean = mean(mean.vstExp), 
+                                                 sd = sd(sd.vstExp),
+                                                 n = n(), 
+                                                 se = sd/sqrt(n))
+  
+ 
+  
+  # PLOT =========================================================================================== #
+  # The errorbars overlapped, so use position_dodge to move them horizontally
+  pd <- position_dodge(0.3) # move them .05 to the left and right
+   
+  # Temperature mean sd plot ========================== #
+  
+  min_p1 <- min(meanEXp_Summary.Prime$mean) - max(meanEXp_Summary.Prime$se)
+  max_p1 <- max(meanEXp_Summary.Prime$mean) + max(meanEXp_Summary.Prime$se)
+  
+  Prime.vst.Mod <- meanEXp_Summary.Prime %>% 
+    # dplyr::mutate(Prime_treatment  = forcats::fct_relevel(Prime_treatment, 'low', 'severe')) %>%
+      ggplot(aes(x=Prime_treatment, y=mean, fill=Prime_treatment)) + 
+      theme_classic() +
+      geom_errorbar(aes(ymin=mean-se, ymax=mean+se), colour="black", width=.1, position=pd) +
+      geom_line(position=pd) +
+      geom_point(position=pd, size = 4, shape=21) +            
+      xlab("Prime_treatment") +
+      ylab("vst gene expression") +        
+      scale_fill_manual(values=c("#009E73", "#CC79A7", "#E69F00")) +                  
+      scale_y_continuous(limits=c((min_p1), (max_p1)), breaks= seq( floor(min_p1),ceiling(max_p1),by=0.05)) +
+      theme(text = element_text(size=10), legend.position="none")
+  
+  
+  # Salinity mean sd plot ========================== #
+  
+  min_p2 <- min(meanEXp_Summary.PrePostChallenge$mean) - max(meanEXp_Summary.PrePostChallenge$se)
+  max_p2 <- max(meanEXp_Summary.PrePostChallenge$mean) + max(meanEXp_Summary.PrePostChallenge$se)
+  
+  PrePostChallenge.vst.Mod <- meanEXp_Summary.PrePostChallenge %>% 
+      dplyr::mutate(Timepoint = 
+                      forcats::fct_relevel(Timepoint, 'post-prime', '1 week recovery, post challenge')) %>%
+      ggplot(aes(x=Timepoint, y=mean, shape=Timepoint)) +
+      theme_classic() +
+      geom_errorbar(aes(ymin=mean-se, ymax=mean+se), colour="black", width=.1, position=pd) +
+      geom_line(position=pd) +
+      geom_point(position=pd, size = 4) +            
+      xlab("Timepoint") +
+      ylab(NULL) +  
+      scale_shape_manual(values=c(19,15,17)) +
+        scale_y_continuous(limits=c((min_p2), (max_p2)), breaks= seq( floor(min_p2),ceiling(max_p2),by=0.05)) +
+      theme(text = element_text(size=10), legend.position="none")
+  
+  
+  # pCO2 mean sd plot ========================== #
+  
+  min_p3 <- min(meanEXp_Summary.All$mean) - max(meanEXp_Summary.All$se)
+  max_p3 <- max(meanEXp_Summary.All$mean) + max(meanEXp_Summary.All$se)
+  
+  meanEXp_Summary.All$Timepoint <- as.factor(meanEXp_Summary.All$Timepoint)
+  All.vst.Mod <- meanEXp_Summary.All %>% 
+      dplyr::mutate(Timepoint = 
+                      forcats::fct_relevel(Timepoint, 'post-prime', 
+                                           '1 week recovery, post challenge')) %>%
+        ggplot(aes(x=Timepoint, y=mean, fill=Prime_treatment, shape = Timepoint)) +
+        theme_classic() +
+        geom_errorbar(aes(ymin=mean-se, ymax=mean+se), colour="black", width=.1, position=pd) +
+        geom_line(position=pd) +
+        geom_point(position=pd, size = 4) +            
+        xlab("Timepoint") +
+        ylab("vst gene expression") +    
+        scale_shape_manual(values=c(21,22,24)) +
+        scale_fill_manual(values=c("#009E73", "#CC79A7", "#E69F00")) +
+        scale_y_continuous(limits=c((min_p3), (max_p3)), breaks= seq( floor(min_p3),ceiling(max_p3),by=0.05)) +
+        theme(text = element_text(size=10), legend.position="none")
+
+  
+  # Assemble these together =========================================================================================== #
+  #library(ggpubr)
+  single.factor.plot <-  ggarrange( ggarrange(Prime.vst.Mod, PrePostChallenge.vst.Mod, ncol=2),
+                                    All.vst.Mod,      
+                                    plotlist = NULL,
+                                    ncol = 1,
+                                    nrow = 2,
+                                    labels = NULL)
+                          
+  
+  # output   ======================================================================================================== #
+  pdf(paste("RAnalysis/Output/Fall_2025/Transcriptomics/WGCNA/PostPrime_Week1/ModuleExpression_Treatment/Exp_Module_",modcolor[i,],".pdf", sep = ''),
+      width=4, height=4)
+  print(single.factor.plot)
+  dev.off()
+  
+}
+```
+
+(2) Cohort differences under *match* 
+
+Use the following datasets (load in the .RData file)
+  - dds_1filt - the dds object run on filtered matrix
+  - dds_1filt_master - the vst transformed dds object used for WGCNA
+  - exp_metadata_1_master
+  - exp_metadata_1_pCO2history
+  - exp_metadata_1_pCO2exposure
+  - exp_metadata_1_AllpCO2
+  - moduleColors_1
+
+```{r Cohort differences under match}
+# load data and read in the module membership master file 
+load(file = "Output/Transcriptomics/WGCNA/cohorts/Cohorts-networkConstruction-stepByStep.RData")
+Cohorts_ModuleMembership  <- read.csv(file="Output/Transcriptomics/WGCNA/cohorts/Cohorts_WGCNA_ModulMembership.csv", 
+                                        sep=',', header=TRUE) %>% dplyr::select(!X)
+
+# log transform the dds object
+dds_2filt_rlogtrans <- as.data.frame(rlogTransformation(assay(dds_2filt))) # rlog transoform the expression data matrix (dds object)
+dim(dds_2filt_rlogtrans) # 12163   15 - note there are 15 samples here, not ommitted from when run WGCNA
+dds_2filt_rlog_trim <- dds_2filt_rlogtrans[,rownames(dds_2filt_master)] # overlap with the vst master to omit the 3 samples
+dim(dds_2filt_rlog_trim) # 12163   14 - we now have the correct number of samples!
+dds_2filt_rlog_master <- tibble::rownames_to_column(dds_2filt_rlog_trim,"Airradians.TranscriptID") # rownames as first column
+
+# write out this rlog tranformed master data (used for plotting below1) 
+write.csv(dds_2filt_rlog_master, file = "Output/Transcriptomics/WGCNA/cohorts/Cohorts_rlog_transformed.csv")
+
+# call the module colors 
+modcolor <- as.data.frame(unique(Cohorts_ModuleMembership$moduleColor))
+names(modcolor)[1] <- "color"
+
+
+for(i in 1:nrow(modcolor)) {
+  
+  # vst read count date - narrow the columns - reshape and rename
+  Mod_geneIDs     <- Cohorts_ModuleMembership %>% 
+                        dplyr::filter(moduleColor %in% modcolor[i,]) %>%  
+                        dplyr::select("Airradians.TranscriptID") %>%  na.omit()
+  rlog_Mod        <- dds_2filt_rlog_master %>% dplyr::filter(Airradians.TranscriptID %in% Mod_geneIDs[,1])
+  rlog_Mod_MELT   <- melt(rlog_Mod, id=("Airradians.TranscriptID")) # melt using reshape2
+  names(rlog_Mod_MELT)[(2:3)] <-  c('Sample_num', 'rlog_Expression') # change column names
+  
+  # merge by common row values 'Sample.Name'
+  merged_Expdata_Mod <- merge(rlog_Mod_MELT, exp_metadata_2_master, by ='Sample_num')
+  
+  # mean Exp response table 
+  meanEXp_Mod <- merged_Expdata_Mod %>% 
+    dplyr::select(c('Sample_num','rlog_Expression','pCO2_history')) %>% 
+    group_by(Sample_num, pCO2_history) %>%
+    dplyr::summarize(mean.rlogExp = mean(rlog_Expression), 
+                     sd.rlogtExp = sd(rlog_Expression))
+  
+   
+  # summarize datasets further by treatment period  =========================================================================================== #
+  # remember:this is a mean of a mean!! First we complete mean vst exp by sample id (compiling all red module genes) - next all sample IDs by the treatment period (below
+  # I will use these for mean SE plots 
+  
+  # pCO2 history ========================== #
+  
+  meanEXp_Summary.pCO2history <- meanEXp_Mod %>% 
+                                  group_by(pCO2_history) %>%
+                                  dplyr::summarize(mean = mean(mean.rlogExp), 
+                                                   sd = sd(sd.rlogtExp),
+                                                   n = n(), 
+                                                   se = sd/sqrt(n))
+  
+  # PLOT =========================================================================================== #
+  # The errorbars overlapped, so use position_dodge to move them horizontally
+  pd <- position_dodge(0.3) # move them .05 to the left and right
+   
+  # pCO2 history plot  ========================== #
+  
+  min_p1 <- min(meanEXp_Summary.pCO2history$mean) - max(meanEXp_Summary.pCO2history$se)
+  max_p1 <- max(meanEXp_Summary.pCO2history$mean) + max(meanEXp_Summary.pCO2history$se)
+  
+  pCO2history.rlog.Mod <- meanEXp_Summary.pCO2history %>% 
+    dplyr::mutate(pCO2_history  = forcats::fct_relevel(pCO2_history, 'low', 'moderate', 'severe')) %>%
+      ggplot(aes(x=pCO2_history, y=mean, fill=pCO2_history)) + 
+      theme_classic() +
+      geom_errorbar(aes(ymin=mean-se, ymax=mean+se), colour="black", width=.1, position=pd) +
+      geom_line(position=pd) +
+      geom_point(position=pd, size = 4, shape=21) +            
+      xlab("pCO2_history") +
+      ylab("rlog gene expression") +        
+      scale_fill_manual(values=c("#009E73","#E69F00", "#CC79A7")) +                  
+      scale_y_continuous(limits=c((min_p1), (max_p1))) +
+      theme(text = element_text(size=10), legend.position="none")
+
+  
+  # output   ======================================================================================================== #
+  pdf(paste("Output/Transcriptomics/WGCNA/cohorts/ModuleExpression_Treatment/Exp_Module_",modcolor[i,],".pdf", sep = ''),
+      width=3, height=3)
+  print(pCO2history.rlog.Mod)
+  dev.off()
+  
+}
+```
+
+###
+```{r}
+# (1) Response to challenge 
+
+
+# (2) Cohort differences under *match*
+
+
+```
+
+
+###
+```{r}
+# (1) Response to challenge 
+
+
+# (2) Cohort differences under *match*
+
+
+```
+
+###
+```{r}
+# (1) Response to challenge 
+
+
+# (2) Cohort differences under *match*
+
+
+```
+
+
+###
+```{r}
+# (1) Response to challenge 
+
+
+# (2) Cohort differences under *match*
+
+
+```
+

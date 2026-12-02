@@ -1,0 +1,127 @@
+---
+title: "Mgigas_annotation"
+author: "Samuel Gurr"
+date: "2024-11-28"
+output: html_document
+---
+
+
+
+### set up 
+
+
+```{r set up, include = TRUE}
+
+knitr::opts_chunk$set(echo = TRUE, 
+                      warning = FALSE, 
+                      message = FALSE, 
+                      cache = TRUE)
+
+knitr::opts_knit$set(root.dir = "C:/Users/gurrs/Documents/6_Github_repositories/SamGurr/Cgigas_temperature_prime") # sets the
+
+```
+
+
+
+### Load libraries
+
+```{r load libraries}
+
+library(ape)
+library(tidyverse)
+```
+
+
+### load gff file 
+
+* upse ape package to load in as a dataframe, works great!
+
+```{r load file}
+
+Mgigas_gff <- read.gff("C:/Users/gurrs/Documents/Bioinformatics/refs/Mgigas_2023/ncbi_dataset/data/GCF_963853765.1/genomic.gff")
+
+View(Mgigas_gff %>% filter(type %in% 'mRNA'))
+```
+
+
+## master Ids file
+
+**Objective**: I want to get a master file to relate RefSeq ID, transcript ID, etc. to common function
+*most importantly* to the fasta file IDs that were blasted against other species to get GO and KEGG annotation
+this will ensure that we do not loose any diagnostic identifiers for our data
+  * To do this we strsplit the attributes based on = and ; characters
+
+
+### 'mRNA', 'lnc_RNA', 'rRNA', 'ncRNA', 'snRNA'
+```{r grab the transcript and gnee ID info}
+unique(Mgigas_gff$type)
+#  [1] region     gene       mRNA       exon       CDS        lnc_RNA    transcript pseudogene tRNA       snoRNA     cDNA_match snRNA     
+# [13] rRNA       ncRNA     
+Mgigas_gff_RNA <- Mgigas_gff %>% 
+                              dplyr::filter(type %in% c('mRNA', 'lnc_RNA', 'rRNA', 
+                                                        'ncRNA', 'snoRNA', 'transcript',
+                                                        'snRNA')) %>% 
+                              dplyr::select(seqid, type, start, end, attributes) %>% 
+                              dplyr::rename(NCBI_refseq = seqid)
+
+# assign columns to assign in the for loop
+Mgigas_gff_RNA$Mgigas_TranscriptID <- NA
+Mgigas_gff_RNA$Mgigas_GeneID       <- NA
+Mgigas_gff_RNA$Mgigas_ProteinID    <- NA
+
+
+for(i in 1:nrow(Mgigas_gff_RNA)) {
+  
+  Mgigas_gff_RNA$Mgigas_TranscriptID[i]  <- strsplit(Mgigas_gff_RNA$attributes[i], "[=:\\;]")[[1]][2]
+  Mgigas_gff_RNA$Mgigas_GeneID[i]        <- strsplit(
+                                                        gsub('.*Parent=gene-', '', Mgigas_gff_RNA$attributes[i])
+                                                                  , "[;]")[[1]][1]
+  Mgigas_gff_RNA$Mgigas_ProteinID[i]     <- strsplit(
+                                                        gsub('.*product=', '', Mgigas_gff_RNA$attributes[i])
+                                                                  , "[;\\%]")[[1]][1]
+}
+
+View(Mgigas_gff_RNA)
+```
+
+
+
+```{r grab the chromosome id info}
+
+Mgigas_gff_region <- Mgigas_gff %>% 
+                              dplyr::filter(type %in% 'region') %>% 
+                              dplyr::select(seqid,attributes)%>% 
+                              dplyr::rename(NCBI_refseq = seqid)
+
+Mgigas_gff_region$chrom_num = NA
+
+for(i in 1:nrow(Mgigas_gff_region)) {
+  
+  Mgigas_gff_region$chrom_num[i] <- strsplit(gsub('.*chromosome=', 
+                                                  '', 
+                                                  Mgigas_gff_region$attributes[i]), 
+                                             "[;]")[[1]][1]
+}
+
+Mgigas_gff_region_2 <- Mgigas_gff_region[,c(1,3)] 
+
+
+```
+
+
+* merge to
+
+```{r merge}
+
+Mgigas_ref_master <- merge(Mgigas_gff_RNA,Mgigas_gff_region_2, by = 'NCBI_refseq', all = T) %>% 
+                              dplyr::select(!attributes)
+
+nrow(Mgigas_ref_master) # 60396
+head(Mgigas_ref_master)
+```
+
+
+```{r output file}
+
+write.csv(Mgigas_ref_master, "C:/Users/gurrs/Documents/6_Github_repositories/SamGurr/Cgigas_temperature_prime/RAnalysis/Data/Fall_2025/Transcriptomics/metadata/seq_id_Mgigas_master.csv")
+```

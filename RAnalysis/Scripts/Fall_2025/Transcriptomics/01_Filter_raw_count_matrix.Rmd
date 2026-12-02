@@ -1,0 +1,532 @@
+---
+title: "Filter_raw_count_matrix"
+author: "Samuel Gurr"
+date: "2026-11-22"
+output: html_document
+---
+
+# Filter raw count matrix
+
+**ABOUT**: import our raw output matrix from the HPC into R for the first time
+visual of our data, and merge (sum) across all column within individual scallop ID, 
+convert to a matrix and run a counts-per-million analysis for thresholding, output a filtered read matrix
+
+NOTE: view our metadata, we have equal replication across three main treatments (pCO2 histories), so a threshold 
+of low transcript counts should aknowledge this core aspect of our data, as those with few counts under treatment A and B, yet present in C, should remain 
+Below I run 0-50 CPM loop and threshold so that those present in 33.33% of samples (12) remain -
+this filtered matrix is output as well as summary stats (% genes omitted, etc.)
+
+### Setup, set working directory
+```{r setup, include=TRUE}
+knitr::opts_chunk$set(echo = TRUE, 
+                      warning = FALSE, 
+                      message = FALSE, 
+                      cache = TRUE)
+
+knitr::opts_knit$set(root.dir = "C:/Users/gurrs/Documents/6_Github_repositories/SamGurr/Cgigas_temperature_prime/RAnalysis") # sets the working directory for the entire R markdown file - no need to reload the wd
+# knitr::opts_knit$set(root.dir = "C:/Users/samuel.gurr/Documents/Github_repositories/Airradians_CellularMolecular_OA/RAnalysis")
+```
+
+### Load libraries
+```{r  Load libs}
+library(dplyr)
+library(edgeR)
+library(cowplot)
+library(ggplot2)
+library(knitr)
+
+```
+
+### Load data
+```{r  load_data}
+# getwd()
+# count matrix from prepDE.py script 
+# NOTE: aligned to the Airradians draft and unannotated genome!
+raw.countmatrix  <- read.csv(file="Data/Fall_2025/Transcriptomics/HPC_outputs/count_matrix/transcript_count_matrix.csv", header=T) # read the output count matrix - NOTE: TRIMMED at 30 phred threshold!
+# raw.countmatrix  <- read.csv(file="Data/Fall_2025/Transcriptomics/HPC_outputs/count_matrix/gene_count_matrix.csv", header=T) # read the output count matrix - NOTE: TRIMMED at 30 phred threshold!
+
+raw.countmatrix[is.na(raw.countmatrix)] <- 0 # replace all occurances of NA with 0
+# unique(names(raw_counts.merged))
+
+
+
+exp_data <- read.csv(file="Data/Fall_2025/Transcriptomics/metadata/TagSeq_samples.csv", sep=',', header=TRUE) %>% na.omit()
+
+```
+### Data carpentry 
+
+* convert transcript ID column to rownames 
+
+* sum results of the four fastq files wihtin individual ID (forward and reverse for two lanes)
+
+  * note: our target is 36 unique sample IDs, we currently have 144 columns (36*4 = 144) 
+  * sanity check - view pre and post t(sum) for errors
+  
+```{r  data carpentry}
+ncol(raw.countmatrix) # 55 columns samples (counting transcript_id column) - should be 36 per treatment as 78 total samples
+
+# (1) true matrix - change transcript Ids to rownames
+raw.countmatrix_2 <- data.frame(raw.countmatrix[,-1], row.names=raw.countmatrix[,1]) # call new dataframe with first column now as row names, now all row values are transcript Ids
+ncol(raw.countmatrix_2) # 54 - now that the transcript IDs are rownames 
+
+
+# (2) edit the column names (sampe IDs) to the shortened form (i.e. S1, S2, etc, etc.)
+# this will match out exp_metadata file to merge later
+names(raw.countmatrix_2) <- sapply(strsplit(colnames(raw.countmatrix_2), "_|\\."),`[`, 2) # split the column names by "_" delimiter  and call the first field SG##
+colnames(raw.countmatrix_2) # you see we have four columns for each! these are the paired-end reads (forward & reverse) for both lanes!
+
+# (3) sum together all rows grouped by common column name
+# basically this adds together the paired-end data within sample
+raw_counts.merged <- t(rowsum(t(raw.countmatrix_2), 
+                                  group = colnames(raw.countmatrix_2), 
+                                  na.rm = TRUE)) # merge all unique columns and sum counts 
+ncol(raw_counts.merged) # 36 total samples
+
+# (3.1) sanity check, lets look at a few rows where there are gene abundances - determine whether this sum command was successful
+
+# raw.countmatrix_2[6,]
+# # S10 has reads sum(199,	192,	172,	166) == 729
+# # S11 has reads sum(260,	263,	223,	217) == 963
+# raw_counts.merged[6,c(2:3)]
+# # S10 S11 
+# # 729  963
+```
+
+### filter three separate matrices and save them
+
+* Note: use 'Sample_num' in the exp_metadata to omit colums in the raw count matrix
+
+  * all - contains 35 samples - all pCO2 histories low and high (all exposures; N = 30) + only 5 samples from pco2 history moderate*pCO2 exposure moderate
+  
+  * challenge - the 30 samples for all pCO2 histoies low and high (all exposures; N = 30)
+  
+  * cohort - just the matched encounters lowxlow, highxhigh, moderatexmoderate (N = 15)
+```{r as matrix and save}
+# convert data to a matrix
+raw_counts.matrix <-as.matrix(raw_counts.merged, 
+                              row.names="transcript_id") # call dataframe as matrix
+ncol(raw_counts.matrix) # 54 samples
+nrow(raw_counts.matrix) # 61255 total genes for the transcripts # 26817 for the genes matrix
+nrow(exp_data) # all samples - N = 42 
+
+
+
+
+# save all 
+write.csv(raw_counts.matrix, "Output/Fall_2025/Transcriptomics/raw_count_matrix_all.csv")
+
+
+# postprime AND w1 challenge
+ppWK1_sample_num <- (exp_data %>% dplyr::filter(Timepoint %in% c('post-prime', '1 week recovery, post challenge')))$Seq_ID2 # create vector to edit
+
+raw_counts.matrix_postprime_wk1 <- raw_counts.matrix[, colnames(raw_counts.matrix) %in% ppWK1_sample_num, drop = FALSE]
+
+ncol(raw_counts.matrix_postprime_wk1) # 38
+
+write.csv(raw_counts.matrix_postprime_wk1, "Output/Fall_2025/Transcriptomics/raw_count_matrix_postprime_wk1.csv")
+
+
+
+# postprime AND w3 challenge
+ppWK3_sample_num <- (exp_data %>% dplyr::filter(Timepoint %in% c('post-prime', '3 weeks recovery, post challenge')))$Seq_ID2 # create vector to edit
+
+raw_counts.matrix_postprime_wk3 <- raw_counts.matrix[, colnames(raw_counts.matrix) %in% ppWK3_sample_num, drop = FALSE]
+
+ncol(raw_counts.matrix_postprime_wk3) # 38
+
+write.csv(raw_counts.matrix_postprime_wk3, "Output/Fall_2025/Transcriptomics/raw_count_matrix_postprime_wk3.csv")
+
+```
+
+### summary stats of the read matrix
+* all
+* challenge
+* cohort
+```{r as matrix and save}
+# all 
+dim(raw_counts.matrix) # 61255  total genes 54 samples
+sum(raw_counts.matrix) # 298045169 total read counts 
+
+transcript_sums <- data.frame(rowSums(raw_counts.matrix))  # all gene.IDs and the sum of unique reads
+
+mean(transcript_sums[,1]) # 4865.646 == average raw read counts for each sample
+sd(transcript_sums[,1]) # 59013.27== standard deviation of raw read counts per sample
+
+gene_sums_gtr0 <- rowSums(raw_counts.matrix) > 0 # all gene.IDs with at least one unique read
+sum(gene_sums_gtr0 == TRUE) # 24623 total genes with unique transcript reads 
+( sum(gene_sums_gtr0 == TRUE) / (dim(raw_counts.matrix)[1]) ) *100 # 40.19753 % of genes have a unique mapped read
+
+
+
+# postprime AND w1 challenge
+dim(raw_counts.matrix_postprime_wk1) # 61255     total genes 38 samples
+sum(raw_counts.matrix_postprime_wk1) # 187299904 total read counts 
+
+transcript_sums_challenge <- data.frame(rowSums(raw_counts.matrix_postprime_wk1))  # all gene.IDs and the sum of unique reads
+
+mean(transcript_sums_challenge[,1]) # 3057.708 == average raw read counts for each sample
+sd(transcript_sums_challenge[,1]) # 35453.55== standard deviation of raw read counts per sample
+
+gene_sums_gtr0_challenge <- rowSums(raw_counts.matrix_postprime_wk1) > 0 # all gene.IDs with at least one unique read
+sum(gene_sums_gtr0_challenge == TRUE) # 22803 total genes with unique transcript reads 
+( sum(gene_sums_gtr0_challenge == TRUE) / (dim(raw_counts.matrix_postprime_wk1)[1]) ) *100 # 37.22635% of genes have a unique mapped read
+
+
+
+# postprime AND w3 challenge
+dim(raw_counts.matrix_postprime_wk3) # 61255     total genes 38 samples
+sum(raw_counts.matrix_postprime_wk3) # 160928222 total read counts 
+
+transcript_sums_cohort <- data.frame(rowSums(raw_counts.matrix_postprime_wk3))  # all gene.IDs and the sum of unique reads
+
+mean(transcript_sums_cohort[,1]) # 3592.387 == average raw read counts for each sample
+sd(transcript_sums_cohort[,1]) # 43935.55== standard deviation of raw read counts per sample
+
+gene_sums_gtr0_cohort <- rowSums(raw_counts.matrix_postprime_wk3) > 0 # all gene.IDs with at least one unique read
+sum(gene_sums_gtr0_cohort == TRUE) # 23742 total genes with unique transcript reads 
+( sum(gene_sums_gtr0_cohort == TRUE) / (dim(raw_counts.matrix_postprime_wk3)[1]) ) *100 # 38.75928 % of genes have a unique mapped read
+```
+
+### Load matrix (start from here if already saved above!)
+```{r read matrices}
+# read in the count matrix output in the previous chunk
+raw_counts_All              <- read.csv("Output/Fall_2025/Transcriptomics/raw_count_matrix_all.csv", header = T, sep = ',')
+colnames(raw_counts_All)[1] <- "transcript_id"# rename first column
+rownames(raw_counts_All)    <- NULL # ommit the 
+
+
+raw_counts_ppWK1              <- read.csv("Output/Fall_2025/Transcriptomics/raw_count_matrix_postprime_wk1.csv", header = T, sep = ',')
+colnames(raw_counts_ppWK1)[1] <- "transcript_id"# rename first column
+rownames(raw_counts_ppWK1)    <- NULL # ommit the rownames
+
+
+raw_counts_ppWK3              <- read.csv("Output/Fall_2025/Transcriptomics/raw_count_matrix_postprime_wk3.csv", header = T, sep = ',')
+colnames(raw_counts_ppWK3)[1] <- "transcript_id"# rename first column
+rownames(raw_counts_ppWK3)    <- NULL # ommit the rownames
+```
+
+# Filter read counts 
+About: using edgeR function 'cpm' here to filter by counts bper million 
+
+Below I am making two cut-offs ranging from 0 to 50 CPM to view plot sand make our decision
+
+Resulting umber of genes summarized in knitr table and output to TagSeq\Analysis\Data\filtered_counts'
+
+### For loop in 0-50 CPM
+
+* (1) all
+
+* (2) ppWK1
+
+* (3) ppWK3
+
+#### all
+* (ncol(thresh)/2) - keeps genes with at least 50% meeting the threshold
+* summary - at 5 CPM in 50% of samples we reach 1000 mean reads per gene 
+```{r, (1) All - CPM LOOP Rarefaction-like approach to read filtering threshold}
+
+# prep the data 
+head(exp_data) # sample metadata - loaded earlier...
+head(raw_counts_All) # raw count matrix, formatted in previous chunk
+# Note: the column names in the read counts file are S1, S2, S3... etc - these are seqential IDs assigned when seqenced
+# in metadata, these strings are under 'Sample_num', whereas the scallop IDs that correspond with treat are in 'Scallop_ID' - do not mix these up!
+exp_data$Sample_num
+colnames(raw_counts_All)
+
+# For loop setup 
+df_total <- data.frame() # start dataframe 
+loop.table <- data.frame(matrix(nrow = 1, ncol = 3)) # create dataframe to save cumunalitively during for loop
+colnames(loop.table)<-c('CPM_threshold', 
+                        'total_genes', 
+                        'mean_reads_per_gene') # names for comuns in the for loop
+CPM_loop <- c(0:50) # set rande from 0 to 50 for CPM
+CPM_loop <- data.frame(CPM_loop)
+
+
+# For loop run
+for (i in 1:nrow(CPM_loop)) {
+    
+    var <- CPM_loop[i,1]
+    cts.merged     <- raw_counts_All[,c(1,na.omit(match(exp_data$Seq_ID2, colnames(raw_counts_All))))]
+    cts.merged     <- data.frame(cts.merged[,-1], row.names=cts.merged[,1])
+    cts.matrix     <- as.matrix(cts.merged, row.names="transcript_id")
+    CPM            <- cpm(cts.matrix) # Obtain CPMs (counts oer million) using egdeR
+    thresh         <- CPM > var # Which values in myCPM are greater than 3?
+    keep           <- rowSums(thresh) >= (ncol(thresh)/2) # we would like to keep genes that have at least 50% TRUES in each row of thresh
+    rowSums(head(thresh)) # Summary of how many TRUEs there are in each row
+    table(rowSums(thresh)) # 6880 genes with TRUE in all 36 samples 
+    cts.matrix.LOOPED <- cts.matrix[keep,]
+    
+    total_genes           <- nrow(cts.matrix.LOOPED)
+    mean_reads_per_gene   <- mean( (rowSums(cts.matrix.LOOPED) / ncol(cts.matrix.LOOPED) ) ) 
+    
+    loop.table$CPM_threshold         <- var
+    loop.table$total_genes           <- total_genes
+    loop.table$mean_reads_per_gene   <- mean_reads_per_gene
+      
+    df <- data.frame(loop.table) # name dataframe for this singl e row
+    df_total <- rbind(df_total,df) #bind to a cumulative list dataframe
+    #print(df_total) # print to monitor progress
+} # inside i loop for cpm and plotting
+
+
+
+#df_total # view the loop data
+Filterfig_all <- df_total %>% 
+              tidyr::gather(key = "variable", value = "measurement",
+                   total_genes, mean_reads_per_gene) %>% 
+              # Start with a usual ggplot2 call:
+              ggplot(aes(x = CPM_threshold)) +
+              geom_line(aes(y = measurement)) +
+              ggtitle("raw_count_matrix_all.csv") +
+              #ggtitle("All samples") +
+              geom_vline(xintercept = c(3,5,10), color = 'red') +
+              facet_wrap(. ~ variable, scales="free")
+```
+
+#### postprime AND w1 challenge
+* (ncol(thresh)/2) - keeps genes with at least 50% meeting the threshold
+* summary - at 5 CPM in 50% of samples we reach 1000 mean reads per gene 
+```{r, (2) ppWK1 - CPM LOOP Rarefaction-like approach to read filtering threshold}
+# For loop setup 
+df_total <- data.frame() # start dataframe 
+loop.table <- data.frame(matrix(nrow = 1, ncol = 3)) # create dataframe to save cumunalitively during for loop
+colnames(loop.table)<-c('CPM_threshold', 
+                        'total_genes', 
+                        'mean_reads_per_gene') # names for comuns in the for loop
+CPM_loop <- c(0:50) # set rande from 0 to 50 for CPM
+CPM_loop <- data.frame(CPM_loop)
+
+
+# For loop run
+for (i in 1:nrow(CPM_loop)) {
+    
+    var <- CPM_loop[i,1]
+    cts.merged     <- raw_counts_ppWK1[,c(1,na.omit(match(exp_data$Seq_ID2, colnames(raw_counts_ppWK1))))] # change here!
+    cts.merged     <- data.frame(cts.merged[,-1], row.names=cts.merged[,1])
+    cts.matrix     <- as.matrix(cts.merged, row.names="transcript_id")
+    CPM            <- cpm(cts.matrix) # Obtain CPMs (counts oer million) using egdeR
+    thresh         <- CPM > var # Which values in myCPM are greater than 3?
+    keep           <- rowSums(thresh) >= (ncol(thresh)/2) # we would like to keep genes that have at least 50% TRUES in each row of thresh
+    rowSums(head(thresh)) # Summary of how many TRUEs there are in each row
+    table(rowSums(thresh)) # 6880 genes with TRUE in all 36 samples 
+    cts.matrix.LOOPED <- cts.matrix[keep,]
+    
+    total_genes           <- nrow(cts.matrix.LOOPED)
+    mean_reads_per_gene   <- mean( (rowSums(cts.matrix.LOOPED) / ncol(cts.matrix.LOOPED) ) ) 
+    
+    loop.table$CPM_threshold         <- var
+    loop.table$total_genes           <- total_genes
+    loop.table$mean_reads_per_gene   <- mean_reads_per_gene
+      
+    df <- data.frame(loop.table) # name dataframe for this singl e row
+    df_total <- rbind(df_total,df) #bind to a cumulative list dataframe
+    #print(df_total) # print to monitor progress
+} # inside i loop for cpm and plotting
+
+
+
+#df_total # view the loop data
+library(ggplot2)
+
+Filterfig_ppWK1 <- df_total %>% 
+              tidyr::gather(key = "variable", value = "measurement",
+                   total_genes, mean_reads_per_gene) %>% 
+              # Start with a usual ggplot2 call:
+              ggplot(aes(x = CPM_threshold)) +
+              geom_line(aes(y = measurement)) +
+              ggtitle("raw_count_matrix_ppWK1.csv") +
+              #ggtitle("All samples") +
+              geom_vline(xintercept = c(3,5,10), color = 'red') +
+              facet_wrap(. ~ variable, scales="free")
+
+```
+
+### postprime AND w3 challenge
+* rowSums(thresh) >= (ncol(thresh)/3) - keeps genes with at least 33.33% meeting the threshold
+* summary - at 9 CPM in 33.33% of samples we reach 1000 mean reads per gene 
+```{r, (3) ppWK3 - CPM LOOP Rarefaction-like approach to read filtering threshold}
+# For loop setup 
+df_total <- data.frame() # start dataframe 
+loop.table <- data.frame(matrix(nrow = 1, ncol = 3)) # create dataframe to save cumunalitively during for loop
+colnames(loop.table)<-c('CPM_threshold', 
+                        'total_genes', 
+                        'mean_reads_per_gene') # names for comuns in the for loop
+CPM_loop <- c(0:50) # set rande from 0 to 50 for CPM
+CPM_loop <- data.frame(CPM_loop)
+
+
+# For loop run
+for (i in 1:nrow(CPM_loop)) {
+    
+    var <- CPM_loop[i,1]
+    cts.merged     <- raw_counts_ppWK3[,c(1,na.omit(match(exp_data$Seq_ID2, colnames(raw_counts_ppWK3))))]
+    cts.merged     <- data.frame(cts.merged[,-1], row.names=cts.merged[,1])
+    cts.matrix     <- as.matrix(cts.merged, row.names="transcript_id")
+    CPM            <- cpm(cts.matrix) # Obtain CPMs (counts oer million) using egdeR
+    thresh         <- CPM > var # Which values in myCPM are greater than X CPM
+    keep           <- rowSums(thresh) >= (ncol(thresh)/3) # we would like to keep genes that have at least 50% TRUES in each row of thresh
+    rowSums(head(thresh)) # Summary of how many TRUEs there are in each row
+    table(rowSums(thresh)) # 6880 genes with TRUE in all 36 samples 
+    cts.matrix.LOOPED <- cts.matrix[keep,]
+    
+    total_genes           <- nrow(cts.matrix.LOOPED)
+    mean_reads_per_gene   <- mean( (rowSums(cts.matrix.LOOPED) / ncol(cts.matrix.LOOPED) ) ) 
+    
+    loop.table$CPM_threshold         <- var
+    loop.table$total_genes           <- total_genes
+    loop.table$mean_reads_per_gene   <- mean_reads_per_gene
+      
+    df <- data.frame(loop.table) # name dataframe for this singl e row
+    df_total <- rbind(df_total,df) #bind to a cumulative list dataframe
+    #print(df_total) # print to monitor progress
+} # inside i loop for cpm and plotting
+
+
+
+#df_total # view the loop data
+Filterfig_ppWK3 <- df_total %>% 
+              tidyr::gather(key = "variable", value = "measurement",
+                   total_genes, mean_reads_per_gene) %>% 
+              # Start with a usual ggplot2 call:
+              ggplot(aes(x = CPM_threshold)) +
+              geom_line(aes(y = measurement)) +
+              ggtitle("raw_count_matrix_ppWK3.csv") +
+              #ggtitle("All samples") +
+              geom_vline(xintercept = c(3,5,10), color = 'red') +
+              facet_wrap(. ~ variable, scales="free")
+
+```
+
+```{r ggarrange and save filterfigs}
+
+png("Output/Fall_2025/Transcriptomics/Filtered_count_matrix/CPM_Read_Filter_Curve.png", 2000, 1000, pointsize=20)
+ggpubr::ggarrange(Filterfig_all,Filterfig_ppWK1,Filterfig_ppWK3, nrow = 3)
+dev.off()
+
+```
+
+
+# Filtered read matrices
+
+* (1) all - CPM 5 (inflection point) in at least 4 samples  (smappllest sample size for 7r hour post challenge)
+
+* (2) ppWK1  - CPM 5 (inflection point) in at least 4 samples  (smappllest sample size for 7r hour post challenge)
+
+* (3) ppWK3 - CPM 5 (inflection point) in at least 4 samples  (smappllest sample size for 7r hour post challenge)
+
+#### all
+```{r, (1) All edit and save filtered matrix}
+
+# All data ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+raw_counts.matrix
+CPM_matrix <- cpm(raw_counts.matrix) # Obtain CPMs (counts per million) using edgeR
+head(CPM_matrix) # Have a look at the output
+
+# CPM filtering :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+# A CPM threshold of 5 is applied. The minimum group size across all 6 
+# treatment groups is 4 (0h priming, post-challenge). A gene is retained if 
+# CPM >= 5 in at least 4 samples, ensuring genes consistently expressed in any 
+# single treatment group are not discarded, including those silent in all other 
+# conditions.
+
+thresh.CPM5 <- CPM_matrix > 5 # Which values in CPM_matrix are greater than 5?
+head(thresh.CPM5) # Logical matrix with TRUEs and FALSEs
+rowSums(head(thresh.CPM5)) # Summary of how many TRUEs there are in each row
+table(rowSums(thresh.CPM5)) # Distribution of TRUE counts across samples
+
+keep.CPM5 <- rowSums(thresh.CPM5) >= 4 # Retain genes with CPM > 5 in at least
+                                        # 4 samples (smallest treatment group)
+summary(keep.CPM5)
+#    Mode   FALSE    TRUE
+# logical   45870   15385 
+
+counts.matrix.all_5CPM <- raw_counts.matrix[keep.CPM5, ]
+cat("Genes before filtering:", nrow(raw_counts.matrix), "\n") # 61255 
+cat("Genes after filtering: ", nrow(counts.matrix.all_5CPM), "\n") #15385 
+
+# % Genes with annotation == (filtered genes with annotation / filtered genes) * 100 
+(15385 / 61255)*100
+#  ~25.11632  % percent of the transcripts passed this filter!
+
+# write csv
+write.csv(counts.matrix.all_5CPM,"Output/Fall_2025/Transcriptomics/Filtered_count_matrix/filtered_count_matrix_all.csv") 
+```
+
+#### ppWK1
+```{r, (2) ppWK1 edit and save filtered matrix}
+
+# All data ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+raw_counts.matrix_postprime_wk1
+CPM_matrix_ppWK1 <- cpm(raw_counts.matrix_postprime_wk1) # Obtain CPMs (counts per million) using edgeR
+head(CPM_matrix_ppWK1) # Have a look at the output
+
+# CPM filtering :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+# A CPM threshold of 5 is applied. The minimum group size across all 6 
+# treatment groups is 4 (0h priming, post-challenge). A gene is retained if 
+# CPM >= 5 in at least 4 samples, ensuring genes consistently expressed in any 
+# single treatment group are not discarded, including those silent in all other 
+# conditions.
+
+thresh.CPM5 <- CPM_matrix_ppWK1 > 5 # Which values in CPM_matrix are greater than 5?
+head(thresh.CPM5) # Logical matrix with TRUEs and FALSEs
+rowSums(head(thresh.CPM5)) # Summary of how many TRUEs there are in each row
+table(rowSums(thresh.CPM5)) # Distribution of TRUE counts across samples
+
+keep.CPM5 <- rowSums(thresh.CPM5) >= 4 # Retain genes with CPM > 5 in at least
+                                        # 4 samples (smallest treatment group)
+summary(keep.CPM5)
+#    Mode   FALSE    TRUE
+# logical   47209   14046 
+
+counts.matrix.ppWK1_5CPM <- raw_counts.matrix_postprime_wk1[keep.CPM5, ]
+cat("Genes before filtering:", nrow(raw_counts.matrix_postprime_wk1), "\n") # 61255 
+cat("Genes after filtering: ", nrow(counts.matrix.ppWK1_5CPM), "\n") #14046  
+
+# % Genes with annotation == (filtered genes with annotation / filtered genes) * 100 
+(14046  / 61255)*100
+#  ~22.93037  % percent of the transcripts passed this filter!
+
+# write csv
+write.csv(counts.matrix.ppWK1_5CPM,"Output/Fall_2025/Transcriptomics/Filtered_count_matrix/filtered_count_matrix_ppWK1.csv") 
+```
+
+
+
+#### ppWK3
+```{r, (3) ppWK3 edit and save filtered matrix}
+
+# All data ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+raw_counts.matrix_postprime_wk3
+CPM_matrix_ppWK3 <- cpm(raw_counts.matrix_postprime_wk3) # Obtain CPMs (counts per million) using edgeR
+head(CPM_matrix_ppWK3) # Have a look at the output
+
+# CPM filtering :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+# A CPM threshold of 5 is applied. The minimum group size across all 6 
+# treatment groups is 4 (0h priming, post-challenge). A gene is retained if 
+# CPM >= 5 in at least 4 samples, ensuring genes consistently expressed in any 
+# single treatment group are not discarded, including those silent in all other 
+# conditions.
+
+thresh.CPM5 <- CPM_matrix_ppWK3 > 5 # Which values in CPM_matrix are greater than 5?
+head(thresh.CPM5) # Logical matrix with TRUEs and FALSEs
+rowSums(head(thresh.CPM5)) # Summary of how many TRUEs there are in each row
+table(rowSums(thresh.CPM5)) # Distribution of TRUE counts across samples
+
+keep.CPM5 <- rowSums(thresh.CPM5) >= 4 # Retain genes with CPM > 5 in at least
+                                        # 4 samples (smallest treatment group)
+summary(keep.CPM5)
+#    Mode   FALSE    TRUE
+# logical   46823   14432 
+
+counts.matrix.ppWK3_5CPM <- raw_counts.matrix_postprime_wk3[keep.CPM5, ]
+cat("Genes before filtering:", nrow(raw_counts.matrix_postprime_wk3), "\n") # 61255 
+cat("Genes after filtering: ", nrow(counts.matrix.ppWK3_5CPM), "\n") #14432   
+
+# % Genes with annotation == (filtered genes with annotation / filtered genes) * 100 
+(14432  / 61255)*100
+#  ~22.93037  % percent of the transcripts passed this filter!
+
+# write csv
+write.csv(counts.matrix.ppWK3_5CPM,"Output/Fall_2025/Transcriptomics/Filtered_count_matrix/filtered_count_matrix_ppWK3.csv") 
+```
